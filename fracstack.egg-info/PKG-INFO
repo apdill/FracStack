@@ -1,6 +1,6 @@
-Metadata-Version: 2.1
+Metadata-Version: 2.4
 Name: fracstack
-Version: 0.1.0
+Version: 0.1.1
 Summary: A package for fractal analysis and box counting with visualization capabilities
 Home-page: https://github.com/apdill/FracStack.git
 Author: DillyDilly
@@ -23,3 +23,12 @@ Requires-Dist: scipy>=1.6.0
 Requires-Dist: tqdm>=4.50.0
 Requires-Dist: scikit-learn>=0.24.0
 Requires-Dist: pandas>=2.2.0
+Requires-Dist: numba>=0.50.0
+Requires-Dist: Pillow>=8.0.0
+Dynamic: author
+Dynamic: author-email
+Dynamic: classifier
+Dynamic: home-page
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary

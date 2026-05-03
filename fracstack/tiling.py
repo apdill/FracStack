@@ -175,6 +175,21 @@ def generate_random_rearrangements(
     rng = np.random.default_rng(seed)
     tile_count = len(tiles)
     base_order = tuple(range(tile_count))
+
+    # Keep edge/padded tiles fixed so padding never gets shuffled into the interior.
+    original_height, original_width = original_shape
+    movable_indices: List[int] = []
+    fixed_indices: List[int] = []
+    for idx in range(tile_count):
+        r = idx // cols
+        c = idx % cols
+        y1 = (r + 1) * tile_height
+        x1 = (c + 1) * tile_width
+        if y1 <= original_height and x1 <= original_width:
+            movable_indices.append(idx)
+        else:
+            fixed_indices.append(idx)
+
     seen_orders = {base_order}
 
     results: List[np.ndarray] = []
@@ -183,15 +198,25 @@ def generate_random_rearrangements(
         attempt = 0
         new_order: Optional[Tuple[int, ...]] = None
         while attempt < max_attempts:
-            permutation = tuple(rng.permutation(tile_count))
+            candidate_order = list(base_order)
+            if len(movable_indices) > 1:
+                shuffled = list(rng.permutation(movable_indices))
+                for pos, src in zip(movable_indices, shuffled):
+                    candidate_order[pos] = int(src)
+            permutation = tuple(candidate_order)
             if permutation not in seen_orders:
                 new_order = permutation
                 break
             attempt += 1
 
         if new_order is None:
-            # Fall back to the latest permutation even if repeated to avoid stalling
-            new_order = tuple(rng.permutation(tile_count))
+            # Fall back to the latest candidate (possibly repeated) to avoid stalling.
+            candidate_order = list(base_order)
+            if len(movable_indices) > 1:
+                shuffled = list(rng.permutation(movable_indices))
+                for pos, src in zip(movable_indices, shuffled):
+                    candidate_order[pos] = int(src)
+            new_order = tuple(candidate_order)
 
         seen_orders.add(new_order)
         permutations.append(new_order)
@@ -209,5 +234,7 @@ def generate_random_rearrangements(
         "original_height": original_shape[0],
         "original_width": original_shape[1],
         "tile_count": tile_count,
+        "movable_tile_count": len(movable_indices),
+        "fixed_tile_count": len(fixed_indices),
     }
     return results, metadata, permutations

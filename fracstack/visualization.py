@@ -21,6 +21,16 @@ def _format_dimension_suffix(d_value) -> str:
     return f"_D{formatted}" if formatted else ""
 
 
+def _downsample_for_display(array, max_dimension=2048):
+    height, width = array.shape[:2]
+    largest_dimension = max(height, width)
+    if largest_dimension <= max_dimension:
+        return array
+
+    step = int(np.ceil(largest_dimension / max_dimension))
+    return array[::step, ::step]
+
+
 @njit(nogil=True, cache=True)
 def numba_d0_visualize(array, size, offsets):
     """
@@ -259,7 +269,7 @@ def plot_scaling_results(f_name,
         
         # For visualization, show the original orientation (invert back if needed)
         # This ensures edge-detected images are shown in their original form for clarity
-        display_array = input_array.copy()
+        display_array = _downsample_for_display(input_array)
         if invert:
             display_array = invert_array(display_array)
         
@@ -272,20 +282,20 @@ def plot_scaling_results(f_name,
         if mode == 'D0':
             ax2.scatter(np.log10(sizes), np.log10(measures), color='black')
             ax2.plot(np.log10(sizes), fit[0] * np.log10(sizes) + fit[1], color='red')
-            ax2.set_title(r'Scaling Plot: $Log_{10}(Counts)$ vs. $Log_{10}(Box Size)$', fontsize = 22)
-            ax2.set_ylabel(r'$Log_{10}(N_L)$', fontsize = 22)
+            ax2.set_title(r'Scaling Plot: $\log_{10}(\mathrm{Counts})$ vs. $\log_{10}(\mathrm{Box\ Size})$', fontsize = 22)
+            ax2.set_ylabel(r'$\log_{10}(N_L)$', fontsize = 22)
         elif mode == 'D1':
             ax2.scatter(np.log10(sizes), measures, color='black')
             ax2.plot(np.log10(sizes), fit[0] * np.log2(sizes) + fit[1], color='red')
-            ax2.set_title(r'Shannon Entropy vs. $Log_{2}(Box Size)$', fontsize = 22)
+            ax2.set_title(r'Shannon Entropy vs. $\log_{2}(\mathrm{Box\ Size})$', fontsize = 22)
             ax2.set_ylabel(r'$H(L)$', fontsize = 22)
         elif mode == 'D2':
             log_sizes = np.log10(sizes)
             log_measures = np.log10(measures)
             ax2.scatter(log_sizes, log_measures, color='black')
             ax2.plot(log_sizes, fit[0] * log_sizes + fit[1], color='red')
-            ax2.set_title(r'Correlation Sum vs. $Log_{10}(Box Size)$', fontsize = 22)
-            ax2.set_ylabel(r'$Log_{10}(C_L)$', fontsize = 22)
+            ax2.set_title(r'Correlation Sum vs. $\log_{10}(\mathrm{Box\ Size})$', fontsize = 22)
+            ax2.set_ylabel(r'$\log_{10}(C_L)$', fontsize = 22)
 
         if legend == True:
             bc_info_text = f"D Value: {np.round(d_value, decimals=2)}"
@@ -312,7 +322,7 @@ def plot_scaling_results(f_name,
 
         ax2.grid(True)
         ax2.tick_params(axis='both', which='major', labelsize=18)
-        ax2.set_xlabel(r'$Log_{10}(L)$', fontsize = 22)
+        ax2.set_xlabel(r'$\log_{10}(L)$', fontsize = 22)
         
         plt.tight_layout()
         # plt.show()
@@ -321,12 +331,13 @@ def plot_scaling_results(f_name,
             # This is the two-panel result (image + scaling plot)
             save_file = os.path.join(save_path, f"{os.path.splitext(f_name)[0]}_result{mode_suffix}{d_suffix}.png")
             os.makedirs(os.path.dirname(save_file), exist_ok=True)
-            plt.savefig(save_file)
+            fig.savefig(save_file)
+            plt.close(fig)
 
 
     elif show_image == False:
 
-        plt.figure(figsize=(11,11))
+        fig = plt.figure(figsize=(11,11))
 
         if mode == 'D0':
             plt.scatter(np.log10(sizes), np.log10(measures), color='black')
@@ -381,15 +392,16 @@ def plot_scaling_results(f_name,
         )
         plt.grid(True)
         plt.tick_params(axis='both', which='major', labelsize=16)
-        plt.xlabel(r'$Log(L)$', fontsize=18)
-        plt.ylabel(r'$Log(N_L)$', fontsize=18)
+        plt.xlabel(r'$\log(L)$', fontsize=18)
+        plt.ylabel(r'$\log(N_L)$', fontsize=18)
         plt.tight_layout()
 
         if save == True:
             # This is the scaling plot only
             save_file = os.path.join(save_path, f"{os.path.splitext(f_name)[0]}_scaling_plot{mode_suffix}{d_suffix}.png")
             os.makedirs(os.path.dirname(save_file), exist_ok=True)
-            plt.savefig(save_file)
+            fig.savefig(save_file)
+            plt.close(fig)
         
 
 def plot_lacunarity_curve(sizes,
@@ -511,7 +523,16 @@ def plot_object_outlines(image, largest_object, smallest_object, invert=False, f
             display_image = 255 - display_image  
     
     fig, ax = plt.subplots(figsize=figsize)
-    ax.imshow(display_image, cmap='gray', vmin=0, vmax=1)
+    image_height, image_width = display_image.shape[:2]
+    display_preview = _downsample_for_display(display_image)
+    ax.imshow(
+        display_preview,
+        cmap='gray',
+        vmin=0,
+        vmax=1,
+        extent=(0, image_width, image_height, 0),
+        interpolation='nearest',
+    )
     
     def plot_contours(obj, color, label):
         if obj is None:
@@ -543,7 +564,8 @@ def plot_object_outlines(image, largest_object, smallest_object, invert=False, f
     if save_dir is not None:
         save_file = os.path.join(save_dir, f"{os.path.splitext(f_name)[0]}_object_outlines.png")
         os.makedirs(os.path.dirname(save_file), exist_ok=True)
-        plt.savefig(save_file, dpi=300, bbox_inches='tight')
+        fig.savefig(save_file, dpi=300, bbox_inches='tight')
+        plt.close(fig)
     else:
         plt.show()
 
@@ -690,10 +712,10 @@ def show_image_info(fname,
                     min_feature_width = None,
                     r2 = None):
 
-    plt.figure(figsize=figsize)
+    fig = plt.figure(figsize=figsize)
     # Display the input_array as-is since it's already been fully processed 
     # (including thresholding, inversion, and edge detection if enabled)
-    plt.imshow(input_array, cmap='gray')
+    plt.imshow(_downsample_for_display(input_array), cmap='gray')
     plt.axis('off')  # This turns off the axes (ticks and borders)
     plt.title(f"{os.path.splitext(fname)[0]}", fontsize=22)  # Title above the image
 
@@ -708,7 +730,8 @@ def show_image_info(fname,
         if save_path is not None:
             # This is just the image with info text - not used by GUI
             save_file = os.path.join(save_path, f"image_info.png")
-            plt.savefig(save_file, bbox_inches='tight')
+            fig.savefig(save_file, bbox_inches='tight')
+            plt.close(fig)
         else: print('no save path for image info!')
 
 

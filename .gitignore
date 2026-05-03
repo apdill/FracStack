@@ -5,6 +5,8 @@ __pycache__/
 testing_fracstack/
 analysis_13&9.ipynb
 BC_testing.ipynb
+examples/testing.ipynb
+fracstack/Dstack.py
 /app
 /dist
 /build
@@ -34,3 +36,4 @@ BC_testing.ipynb
 .vscode/
 /backup/
 /fracstack/tiling.py
+/personal/
