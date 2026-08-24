@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-pyqt.txt
+          python -m pip install -r requirements-pyqt-macos.txt
           # The spec explicitly collects this optional TIFF codec package.
           python -m pip install imagecodecs
           python -m pip install -e .
