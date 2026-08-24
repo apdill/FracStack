@@ -7,7 +7,14 @@ analysis_13&9.ipynb
 BC_testing.ipynb
 examples/testing.ipynb
 fracstack/Dstack.py
-/app
+/app/*
+!/app/
+!/app/fracstack_pyQT.py
+!/app/fracstacklogo.png
+!/app/icons/
+/app/icons/*
+!/app/icons/fracstack.ico
+!/app/FracStack-PyQt-macOS.spec
 /dist
 /build
 /FracStack.spec
