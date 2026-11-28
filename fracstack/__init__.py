@@ -1,24 +1,22 @@
-from .boxcount import (
-    boxcount, 
-    compute_dimension, 
-    numba_d1, 
-    numba_d0, 
-    get_sizes,
+from .boxcount import boxcount
+from .correlation import correlation_sums
+from .lacunarity import lacunarity_boxcount
+from .fitting import compute_dimension
+from .scaling_range import (
     dynamic_boxcount,
-    numba_d0_sparse,
-    numba_d0_optimized,
-    numba_d1_optimized,
-    numba_d2,
-    numba_d2_optimized,
-    generate_random_offsets,
     get_pairwise_slopes,
     detect_scaling_plateau,
     detect_plateau_pairwise,
     detect_plateau_hybrid,
     filter_by_occupancy,
-    lacunarity_boxcount,
-    correlation_dimension
 )
+from .grids import (
+    get_sizes,
+    grid_offsets,
+    as_mass,
+    default_max_size,
+)
+from .kernels import numba_d0_sparse, numba_d0_optimized, numba_d1_optimized
 
 from .image_processing import (
     process_image_to_array,
@@ -42,34 +40,41 @@ from .visualization import (
     showim
 )
 
+from .boxcount_3d import (
+    boxcount_3d,
+    measure_dimension_3d,
+    numba_d0_3d,
+    numba_d1_3d,
+    generate_random_offsets_3d
+)
+
 from .core import (
     measure_dimension,
+    measure_lacunarity,
     analyze_image,
     analyze_images,
     portfolio_plot,
     plot_pairwise_slopes
 )
 
-__version__ = '0.1.1'
-__author__ = 'DillyDilly'
+__version__ = '0.2.0'
+__author__ = 'Aiden Dillon'
 
 __all__ = [
     # Core functionality
     'boxcount',
     'compute_dimension',
     'dynamic_boxcount',
-    'numba_d0',
-    'numba_d1',
     'numba_d0_sparse',
     'numba_d0_optimized',
     'numba_d1_optimized',
-    'numba_d1',
-    'numba_d2',
-    'numba_d2_optimized',
-    'generate_random_offsets',
+    'grid_offsets',
     'lacunarity_boxcount',
-    'correlation_dimension',
+    'correlation_sums',
+    'as_mass',
+    'default_max_size',
     'measure_dimension',
+    'measure_lacunarity',
     'analyze_image',
     'analyze_images',
     'portfolio_plot',
@@ -103,7 +108,6 @@ __all__ = [
     'visualize_box_overlay',
     'showim',
     'plot_lacunarity_curve',
-    'plot_pairwise_slopes',
 
     # Boxcount helper functions
     'get_pairwise_slopes',

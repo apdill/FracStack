@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use FracStack in your research, please cite it as below."
+title: "FracStack: fractal analysis and box counting for images"
+type: software
+authors:
+  - family-names: Dillon
+    given-names: Aiden
+    email: aidend@uoregon.edu
+    affiliation: University of Oregon
+    # orcid: "https://orcid.org/0000-0000-0000-0000"
+version: 0.2.0
+# doi: 10.5281/zenodo.XXXXXXX   (add once the first release is archived on Zenodo)
+# date-released: YYYY-MM-DD     (the date of that release)
+license: MIT
+repository-code: "https://github.com/apdill/FracStack"
+abstract: >-
+  FracStack measures the fractal dimension of 2D images and 3D arrays by box
+  counting (capacity D0, information D1 and correlation D2 dimensions), with
+  randomized grid offsets, automatic selection of the scaling range,
+  lacunarity, image preprocessing and plotting tools.
+keywords:
+  - fractal dimension
+  - box counting
+  - lacunarity
+  - image analysis

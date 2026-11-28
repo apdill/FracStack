@@ -1,3 +1,4 @@
+import warnings
 import numpy as np
 import skimage.io as io
 from tqdm.auto import tqdm
@@ -72,7 +73,8 @@ def invert_array(arr):
     else:
         raise ValueError("Array values exceed expected range for binary or uint8 format.")
 
-def process_image_to_array(file_path = None, threshold='min', invert = False, input_array = None, edge_detection = False):
+def process_image_to_array(file_path = None, threshold='min', invert = False, input_array = None, edge_detection = False,
+                           mass='binary', verbose=False):
     """
     Load an image file and convert it to a binary array with thresholding.
     
@@ -98,7 +100,14 @@ def process_image_to_array(file_path = None, threshold='min', invert = False, in
         Input array to process instead of loading from file_path
     edge_detection : bool, default False
         Whether to apply Canny edge detection before thresholding
-        
+    mass : {'binary', 'intensity'}, default 'binary'
+        'binary' returns the thresholded image (0/255). 'intensity' keeps the
+        grayscale values inside the thresholded foreground and sets the
+        background to 0 (with invert=True the values are inverted too, so
+        dark objects weigh by darkness). Not available with edge_detection.
+    verbose : bool, default False
+        Print progress and summary messages.
+
     Returns
     -------
     np.ndarray
@@ -179,16 +188,26 @@ def process_image_to_array(file_path = None, threshold='min', invert = False, in
     if invert:
         binary_image_array = invert_array(binary_image_array)
     
+    if mass == 'intensity':
+        if edge_detection:
+            raise ValueError("mass='intensity' cannot be combined with edge_detection")
+        intensity = image_array.max() - image_array if invert else image_array
+        return np.where(binary_image_array > 0, intensity, 0)
+    if mass != 'binary':
+        raise ValueError("mass must be 'binary' or 'intensity'")
+
     # Apply edge detection LAST (after thresholding and invert)
     if edge_detection:
-        print("Applying Canny edge detection to processed binary image...")
+        if verbose:
+            print("Applying Canny edge detection to processed binary image...")
         # Normalize binary image to 0-1 range for Canny edge detection
         normalized_binary = binary_image_array.astype(np.float64) / 255.0
         # Apply Canny edge detection with parameters suitable for binary images
         edges = canny(normalized_binary, sigma=1.0, low_threshold=0.1, high_threshold=0.2)
         # Convert edges back to 0-255 range
         binary_image_array = (edges * 255).astype(np.uint8)
-        print(f"Edge detection complete. Edge image shape: {binary_image_array.shape}, unique values: {np.unique(binary_image_array)}")
+        if verbose:
+            print(f"Edge detection complete. Edge image shape: {binary_image_array.shape}, unique values: {np.unique(binary_image_array)}")
 
     return binary_image_array
 
@@ -218,8 +237,9 @@ def pad_image_for_boxcounting(input_array, max_size, pad_factor = 1, manual_pad 
     Returns
     -------
     np.ndarray
-        Padded binary array with dtype bool. The padding uses constant values of 0
-        (background) to avoid introducing artificial structure.
+        Padded array with the input's dtype (pixel values are kept). The padding
+        uses constant values of 0 (background) to avoid introducing artificial
+        structure.
         
     Notes
     -----
@@ -281,7 +301,7 @@ def pad_image_for_boxcounting(input_array, max_size, pad_factor = 1, manual_pad 
                           mode='constant', 
                           constant_values=0)
 
-    return padded_array.astype(bool)
+    return padded_array
 
 def bounding_box_diameter(region):
     """
@@ -434,7 +454,7 @@ def find_largest_smallest_objects(binary_image, invert=False, save_dir=None, f_n
     labeled_image, num_features = measure.label(binary_image, connectivity=1, return_num=True)
 
     if num_features == 0:
-        print("No objects found.")
+        warnings.warn("No objects found.")
         return None, None, None, None, None, None, labeled_image
 
     # Get region properties for each labeled object
@@ -464,7 +484,7 @@ def find_largest_smallest_objects(binary_image, invert=False, save_dir=None, f_n
         image_height, image_width = binary_image.shape
         max_possible_diameter = np.sqrt(image_height**2 + image_width**2)
         if diameter > max_possible_diameter:
-            print(f"Warning: Calculated diameter ({diameter}) exceeds image diagonal ({max_possible_diameter}).")
+            warnings.warn(f"Calculated diameter ({diameter}) exceeds image diagonal ({max_possible_diameter}).")
             diameter = max_possible_diameter
 
         return diameter
@@ -473,7 +493,7 @@ def find_largest_smallest_objects(binary_image, invert=False, save_dir=None, f_n
     valid_regions = [r for r in regions if (r.bbox[2] - r.bbox[0] >= 2 and r.bbox[3] - r.bbox[1] >= 2)]
 
     if not valid_regions:
-        print("No valid objects found with a minimum size of 2x2.")
+        warnings.warn("No valid objects found with a minimum size of 2x2.")
         return None, None, None, None, None, None, labeled_image
 
     # Find the largest object
@@ -762,7 +782,7 @@ def create_mask_from_largest_object(binary_image):
     
     # Check if any objects were found
     if largest_object is None:
-        print("No largest object found. Returning an empty mask.")
+        warnings.warn("No largest object found. Returning an empty mask.")
         return np.zeros_like(binary_image, dtype=np.uint8)
 
     # Create the mask for the largest object

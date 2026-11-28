@@ -1,7 +1,0 @@
-# macOS build requirements.
-# The newest llvmlite releases currently do not provide an Intel macOS wheel;
-# this pair has binary wheels for both Intel and Apple Silicon and supports
-# Python 3.12.
--r requirements-pyqt.txt
-numba==0.60.0
-llvmlite==0.43.0

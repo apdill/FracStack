@@ -58,6 +58,20 @@ analysis = fracstack.portfolio_plot(pattern, compute_dimensions='both',
                                    use_dynamic=True, show_plot=True)
 ```
 
+### Binary or grayscale mass
+
+Every measure takes `mass='binary'` (the default: each non-zero pixel counts
+once, and the input must be binary) or `mass='intensity'` (pixel values are
+the mass, used by D1, D2 and lacunarity; D0 counts any non-zero pixel).
+When loading images, `process_image_to_array(..., mass='intensity')` keeps the
+grayscale values inside the thresholded foreground and zeros the background.
+
+```python
+result = fracstack.measure_dimension(grayscale, mode='D2', mass='intensity')
+```
+
+Functions are silent by default; pass `verbose=True` for progress and summary messages.
+
 ## Main Functions
 
 ### Core Analysis
@@ -65,6 +79,8 @@ analysis = fracstack.portfolio_plot(pattern, compute_dimensions='both',
 - `portfolio_plot()`: Advanced analysis with visualization
 - `dynamic_boxcount()`: Optimal scaling range detection
 - `boxcount()`: Low-level box counting interface
+- `correlation_sums()`: Correlation sums for D2 (gliding or fixed-grid boxes)
+- `measure_lacunarity()`: Lacunarity across box sizes
 
 ### Image Processing
 - `process_image_to_array()`: Load and binarize images

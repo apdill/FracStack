@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fracstack"
+dynamic = ["version"]
+description = "Fractal analysis and box counting for images, with visualization tools"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Aiden Dillon", email = "aidend@uoregon.edu" }]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.19.0",
+    "matplotlib>=3.3.0",
+    "scikit-image>=0.18.0",
+    "scipy>=1.6.0",
+    "tqdm>=4.50.0",
+    "scikit-learn>=0.24.0",
+    "pandas>=2.2.0",
+    "numba>=0.50.0",
+    "Pillow>=8.0.0",
+]
+keywords = ["fractal dimension", "box counting", "lacunarity", "image analysis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.urls]
+Repository = "https://github.com/apdill/FracStack"
+Issues = "https://github.com/apdill/FracStack/issues"
+
+[tool.setuptools]
+packages = ["fracstack"]
+
+[tool.setuptools.dynamic]
+version = { attr = "fracstack.__version__" }

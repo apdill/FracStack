@@ -1,6 +1,7 @@
 import numpy as np
 from numba import njit, prange
-from .boxcount import generate_random_offsets, get_sizes, compute_dimension
+from .grids import get_sizes
+from .fitting import compute_dimension
 
 def generate_random_offsets_3d(sizes, num_offsets, seed=None):
     """
@@ -381,7 +382,7 @@ def measure_dimension_3d(input_array,
                         num_offsets=50, 
                         use_min_count=False, 
                         seed=None, 
-                        use_weighted_fit=True,
+                        use_weighted_fit=False,
                         use_bootstrap_ci=False,
                         bootstrap_method='residual',
                         n_bootstrap=1000,
@@ -412,12 +413,12 @@ def measure_dimension_3d(input_array,
         or average count across offsets (False, recommended).
     seed : int, optional
         Random seed for reproducible grid offset generation
-    use_weighted_fit : bool, default True
+    use_weighted_fit : bool, default False
         Whether to use weighted least squares instead of ordinary least squares
     use_bootstrap_ci : bool, default False
         Whether to compute bootstrap confidence intervals
     bootstrap_method : str, default 'residual'
-        Bootstrap method for confidence intervals ('residual' or 'standard')
+        Bootstrap method for confidence intervals; only 'residual' is available.
     n_bootstrap : int, default 1000
         Number of bootstrap resamples for confidence interval estimation
     bootstrap_seed : int, optional
