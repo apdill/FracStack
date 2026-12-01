@@ -254,7 +254,7 @@ def compute_dimension(sizes, measures, mode='D0', use_weighted_fit=False, use_bo
             else:
                 raise ValueError(f"Invalid mode: {mode}. Use 'D0', 'D1', or 'D2'")
         else:
-            # Original OLS approach (for comparison)
+            # Ordinary least squares
             if mode == 'D0':
                 fit, cov = np.polyfit(np.log10(valid_sizes), np.log10(valid_measures), 1, cov=True)
                 r2 = r2_score(np.log10(valid_measures), fit[0] * np.log10(valid_sizes) + fit[1])
@@ -287,15 +287,11 @@ def compute_dimension(sizes, measures, mode='D0', use_weighted_fit=False, use_bo
             # 2) Critical t-value
             t_crit = t.ppf(1 - alpha/2, dof)  # two-sided
 
-            # 3) Standard errors for slope (fit[0]) and intercept (fit[1])
+            # 3) Slope standard error and confidence interval
             slope_se = np.sqrt(cov[0, 0])
-            intercept_se = np.sqrt(cov[1, 1])
-
-            # 4) Confidence intervals
             slope_ci = (fit[0] - t_crit * slope_se, fit[0] + t_crit * slope_se)
-            #intercept_ci = (fit[1] - t_crit * intercept_se, fit[1] + t_crit * intercept_se)
 
-            # 5) If you want the CI for d_value = -slope, just flip signs and ensure lower value comes first
+            # 4) d = -slope for D0/D1, so flip the interval
             if mode in ('D0', 'D1'):
                 ci_low =  min(-slope_ci[1], -slope_ci[0])
                 ci_high = max(-slope_ci[1], -slope_ci[0])

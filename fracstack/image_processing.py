@@ -6,7 +6,9 @@ import matplotlib.pyplot as plt
 from skimage import measure
 from skimage.feature import canny
 from scipy.spatial.distance import pdist
-from scipy.spatial import ConvexHull
+from scipy import ndimage
+from scipy.spatial import ConvexHull, QhullError
+from numba import njit
 import os
 
 
@@ -457,93 +459,47 @@ def find_largest_smallest_objects(binary_image, invert=False, save_dir=None, f_n
         warnings.warn("No objects found.")
         return None, None, None, None, None, None, labeled_image
 
-    # Get region properties for each labeled object
-    regions = measure.regionprops(labeled_image)
-
-    def calculate_real_diameter(region):
-        coords = region.coords  # Pixel coordinates of the object (already in global space)
-
-        if len(coords) < 2:  # If the object has fewer than 2 pixels
-            return 0  # Diameter is zero
-
-        # Use convex hull for large objects
-        if len(coords) > 1000:
-            hull = ConvexHull(coords)
-            coords = coords[hull.vertices]
-
-        # Cap the number of points for pairwise calculation
-        max_points = 5000
-        if len(coords) > max_points:
-            coords = coords[np.random.choice(len(coords), max_points, replace=False)]
-
-        # Compute all pairwise distances and return the maximum
-        diameter = pdist(coords).max()
-        
-
-        # Validate the diameter against the image size
-        image_height, image_width = binary_image.shape
-        max_possible_diameter = np.sqrt(image_height**2 + image_width**2)
-        if diameter > max_possible_diameter:
-            warnings.warn(f"Calculated diameter ({diameter}) exceeds image diagonal ({max_possible_diameter}).")
-            diameter = max_possible_diameter
-
-        return diameter
-
-    # Filter out regions with bounding box smaller than 2x2
-    valid_regions = [r for r in regions if (r.bbox[2] - r.bbox[0] >= 2 and r.bbox[3] - r.bbox[1] >= 2)]
-
-    if not valid_regions:
+    image_height, image_width = binary_image.shape
+    # Per-object bounding boxes, areas and diameters for every object at once; full region
+    # properties only for the objects returned (building them for all objects dominated the time).
+    slices = ndimage.find_objects(labeled_image)
+    r0 = np.array([s[0].start for s in slices])
+    c0 = np.array([s[1].start for s in slices])
+    r1 = np.array([s[0].stop for s in slices])
+    c1 = np.array([s[1].stop for s in slices])
+    heights, widths = r1 - r0, c1 - c0
+    areas = np.bincount(labeled_image.ravel(), minlength=num_features + 1)[1:]
+    valid = (heights >= 2) & (widths >= 2)
+    if not valid.any():
         warnings.warn("No valid objects found with a minimum size of 2x2.")
         return None, None, None, None, None, None, labeled_image
+    # Objects touching the border are left out of the smallest object and minimum feature width.
+    inner = valid & ~((r0 == 0) | (c0 == 0) | (r1 == image_height) | (c1 == image_width))
+    diameters = _object_diameters(labeled_image, num_features)
 
-    # Find the largest object
-    largest_object = max(valid_regions, key=lambda r: r.area)
-    largest_diameter = np.round(calculate_real_diameter(largest_object))
+    def region(index):
+        label = index + 1
+        return measure.regionprops(np.where(labeled_image == label, label, 0))[0]
 
-    # Get image dimensions for border detection
-    image_height, image_width = binary_image.shape
-    
-    def touches_border(region, img_height, img_width):
-        """Check if an object's bounding box touches the image border."""
-        min_row, min_col, max_row, max_col = region.bbox
-        return (min_row == 0 or min_col == 0 or max_row == img_height or max_col == img_width)
-    
-    # Find the smallest object (excluding border-touching objects)
-    smallest_object = None
-    smallest_diameter = None
+    valid_idx = np.flatnonzero(valid)
+    largest = valid_idx[np.argmax(areas[valid_idx])]
+    largest_object = region(largest)
+    largest_diameter = np.round(diameters[largest])
 
-    for region in sorted(valid_regions, key=lambda r: r.area):
-        if region.area > 0 and not touches_border(region, image_height, image_width):
-            smallest_object = region
-            smallest_diameter = np.round(calculate_real_diameter(region))
-            break  # Stop once the first valid smallest object is found
+    smallest_object = smallest_diameter = None
+    min_feature_object = min_feature_width = None
+    inner_idx = np.flatnonzero(inner)
+    if inner_idx.size:
+        smallest = inner_idx[np.argmin(areas[inner_idx])]
+        smallest_object = region(smallest)
+        smallest_diameter = np.round(diameters[smallest])
+        min_dims = np.minimum(heights, widths)[inner_idx]
+        thinnest = inner_idx[np.argmin(min_dims)]
+        min_feature_object = smallest_object if thinnest == smallest else region(thinnest)
+        min_feature_width = np.round(int(min_dims.min()))
 
-    all_diameters = [calculate_real_diameter(region) for region in valid_regions]
-    all_diameters = np.array(all_diameters)
+    all_diameters = diameters[valid]
     all_diameters = all_diameters[all_diameters > 0]
-    
-    # Calculate minimum bounding box dimension across ALL objects (for fine scale cutoff)
-    # Exclude objects that touch the image border
-    min_bbox_dimensions = []
-    min_feature_object = None
-    min_feature_width = None
-    
-    for region in valid_regions:
-        # Skip objects that touch the border
-        if touches_border(region, image_height, image_width):
-            continue
-            
-        min_row, min_col, max_row, max_col = region.bbox
-        height = max_row - min_row
-        width = max_col - min_col
-        min_dimension = min(height, width)
-        if min_dimension > 0:
-            min_bbox_dimensions.append((min_dimension, region))
-    
-    if len(min_bbox_dimensions) > 0:
-        # Find the object with the minimum bounding box dimension
-        min_dimension, min_feature_object = min(min_bbox_dimensions, key=lambda x: x[0])
-        min_feature_width = np.round(min_dimension)
 
     plt.figure(figsize=(10, 5))
     plt.title('Feature width Distribution')
@@ -562,9 +518,56 @@ def find_largest_smallest_objects(binary_image, invert=False, save_dir=None, f_n
     else:
         plt.close()
 
-    
-
     return largest_object, smallest_object, largest_diameter, smallest_diameter, min_feature_width, min_feature_object, labeled_image
+
+
+@njit(nogil=True, cache=True)
+def _small_object_diameters(rows, cols, starts, counts, max_pixels):
+    """Largest pixel-to-pixel distance of each object of at most max_pixels pixels (NaN for larger ones)."""
+    out = np.full(counts.size, np.nan)
+    for k in range(counts.size):
+        n = counts[k]
+        if n > max_pixels:
+            continue
+        best = 0
+        for i in range(starts[k], starts[k] + n):
+            for j in range(i + 1, starts[k] + n):
+                dr = rows[i] - rows[j]
+                dc = cols[i] - cols[j]
+                d = dr * dr + dc * dc
+                if d > best:
+                    best = d
+        out[k] = np.sqrt(best)
+    return out
+
+
+def _object_diameters(labeled_image, num_features, max_pixels=1000, max_hull_points=5000):
+    """Diameter (largest distance between two of its pixels) of every labeled object, by label - 1.
+
+    Objects above max_pixels use their convex hull's vertices, sampled down to max_hull_points.
+    """
+    width = labeled_image.shape[1]
+    flat = labeled_image.ravel()
+    order = np.argsort(flat, kind='stable')
+    counts = np.bincount(flat, minlength=num_features + 1)
+    starts = np.cumsum(counts) - counts
+    rows, cols = np.divmod(order, width)
+    counts, starts = counts[1:], starts[1:]
+    diameters = _small_object_diameters(rows, cols, starts, counts, max_pixels)
+    for k in np.flatnonzero(np.isnan(diameters)):
+        coords = np.column_stack((rows[starts[k]:starts[k] + counts[k]], cols[starts[k]:starts[k] + counts[k]]))
+        try:
+            coords = coords[ConvexHull(coords).vertices]
+        except QhullError:  # collinear: the extreme points along each axis include both ends
+            coords = coords[[coords[:, 0].argmin(), coords[:, 0].argmax(), coords[:, 1].argmin(), coords[:, 1].argmax()]]
+        if len(coords) > max_hull_points:
+            coords = coords[np.random.choice(len(coords), max_hull_points, replace=False)]
+        diameters[k] = pdist(coords).max()
+    max_possible = np.hypot(*labeled_image.shape)
+    if np.any(diameters > max_possible):
+        warnings.warn(f"Calculated diameter ({diameters.max()}) exceeds image diagonal ({max_possible}).")
+        diameters = np.minimum(diameters, max_possible)
+    return diameters
 
 def find_largest_empty_spaces(binary_array, n, plot=False, save=False, save_path=None):
     """
@@ -712,7 +715,7 @@ def find_largest_empty_spaces(binary_array, n, plot=False, save=False, save_path
         plt.show()
 
         if save and save_path:
-            save_file = os.path.join(save_path, f"largest_empty_spaces.png")
+            save_file = os.path.join(save_path, "largest_empty_spaces.png")
             fig.savefig(save_file)
 
     return square_widths
@@ -778,7 +781,7 @@ def create_mask_from_largest_object(binary_image):
     invert_array : Function used for mask inversion
     """
     # Use find_largest_smallest_objects to get the largest object and labeled image
-    largest_object, _, _, _, labeled_image = find_largest_smallest_objects(binary_image)
+    largest_object, *_, labeled_image = find_largest_smallest_objects(binary_image, show=False)
     
     # Check if any objects were found
     if largest_object is None:

@@ -161,6 +161,44 @@ def visualize_box_overlay(array, size, mode='D0', figsize=(10, 10), alpha=0.1, u
         return count
 
 
+LEGEND_ITEMS = {  # key: description, for choosing what the scaling-plot legend shows
+    'd_value': 'D value',
+    'r2': 'R² of the fit',
+    'smallest_feature': 'Smallest feature width',
+    'fine_cutoff': 'Fine cut-off (smallest box)',
+    'coarse_cutoff': 'Coarse cut-off (largest box)',
+    'image_size': 'Image width and height',
+    'magnification': 'Magnification range',
+}
+
+
+def _legend_text(d_value, r2, sizes, legend_info, items):
+    """The scaling-plot legend: the chosen LEGEND_ITEMS that have a value, one per line."""
+    info = legend_info or {}
+    items = LEGEND_ITEMS if items is None else items
+
+    def known(value):
+        return value is not None and not (isinstance(value, (float, np.floating)) and not np.isfinite(value))
+
+    lines = []
+    if 'd_value' in items:
+        lines.append(f"D Value: {np.round(d_value, 2)}")
+    if 'r2' in items:
+        lines.append(f"$R^2$ = {np.round(r2, 5)}")
+    if 'smallest_feature' in items and known(info.get('smallest_feature_width')):
+        lines.append(f"Smallest feature: {np.round(info['smallest_feature_width'], 1)}")
+    if 'fine_cutoff' in items:
+        lines.append(f"Fine cut-off = {np.round(info.get('min_box_size', np.min(sizes)))}")
+    if 'coarse_cutoff' in items:
+        lines.append(f"Coarse cut-off = {np.round(info.get('max_box_size', np.max(sizes)))}")
+    if 'image_size' in items and known(info.get('image_width')) and known(info.get('image_height')):
+        lines.append(f"Image width: {info['image_width']}")
+        lines.append(f"Image height: {info['image_height']}")
+    if 'magnification' in items and known(info.get('magnificiation_range')):
+        lines.append(f"Magnification range: {info['magnificiation_range']}")
+    return "\n".join(lines)
+
+
 def plot_scaling_results(f_name, 
                          input_array, 
                          sizes, 
@@ -174,8 +212,15 @@ def plot_scaling_results(f_name,
                          save_path=None, 
                          invert = False,
                          legend_info = None,
-                         legend = True):
-    
+                         legend = True,
+                         legend_items = None):
+    """Scaling plot of a fitted dimension, alone (show_image=False) or beside the image.
+
+    legend_items : iterable of LEGEND_ITEMS keys, optional
+        What the legend lists (default: all). D2 rises to the right, so its legend sits top left.
+    """
+    legend_text = _legend_text(d_value, r2, sizes, legend_info, legend_items)
+    legend_x = 0.03 if mode == 'D2' else None
     d_suffix = _format_dimension_suffix(d_value)
     mode_suffix = f"_{mode}"  # Add mode suffix (D0, D1, D2) to distinguish from dimension value
 
@@ -202,8 +247,8 @@ def plot_scaling_results(f_name,
             ax2.set_title(r'Scaling Plot: $\log_{10}(\mathrm{Counts})$ vs. $\log_{10}(\mathrm{Box\ Size})$', fontsize = 22)
             ax2.set_ylabel(r'$\log_{10}(N_L)$', fontsize = 22)
         elif mode == 'D1':
-            ax2.scatter(np.log10(sizes), measures, color='black')
-            ax2.plot(np.log10(sizes), fit[0] * np.log2(sizes) + fit[1], color='red')
+            ax2.scatter(np.log2(sizes), measures, color='black')
+            ax2.plot(np.log2(sizes), fit[0] * np.log2(sizes) + fit[1], color='red')
             ax2.set_title(r'Shannon Entropy vs. $\log_{2}(\mathrm{Box\ Size})$', fontsize = 22)
             ax2.set_ylabel(r'$H(L)$', fontsize = 22)
         elif mode == 'D2':
@@ -214,35 +259,14 @@ def plot_scaling_results(f_name,
             ax2.set_title(r'Correlation Sum vs. $\log_{10}(\mathrm{Box\ Size})$', fontsize = 22)
             ax2.set_ylabel(r'$\log_{10}(C_L)$', fontsize = 22)
 
-        if legend == True:
-            bc_info_text = f"D Value: {np.round(d_value, decimals=2)}"
-            bc_info_text += f"\n$R^2$ = {np.round(r2, decimals=5)}"
-            if legend_info is not None:
-                smallest_feature = legend_info.get('smallest_feature_width', None)
-                if smallest_feature is not None:
-                    bc_info_text += f"\nSmallest feature: {np.round(smallest_feature, decimals=1)}"
-                min_box = legend_info.get('min_box_size', np.round(sizes.min()))
-                max_box = legend_info.get('max_box_size', np.round(sizes.max()))
-                bc_info_text += f"\nFine cut-off = {np.round(min_box)}"
-                bc_info_text += f"\nCoarse cut-off = {np.round(max_box)}"
-                img_w = legend_info.get('image_width', None)
-                img_h = legend_info.get('image_height', None)
-                if img_w is not None:
-                    bc_info_text += f"\nImage width: {img_w}"
-                if img_h is not None:
-                    bc_info_text += f"\nImage height: {img_h}"
-                magnificiation = legend_info.get('magnificiation_range', None)
-                if magnificiation is not None:
-                    bc_info_text += f"\nMagnification range: {magnificiation}"
-            
-            ax2.text(0.55, 0.95, bc_info_text, transform=ax2.transAxes, fontsize=22, verticalalignment='top', bbox=dict(boxstyle="round", alpha=0.1))
+        if legend == True and legend_text:
+            ax2.text(legend_x or 0.55, 0.95, legend_text, transform=ax2.transAxes, fontsize=22, verticalalignment='top', bbox=dict(boxstyle="round", alpha=0.1))
 
         ax2.grid(True)
         ax2.tick_params(axis='both', which='major', labelsize=18)
-        ax2.set_xlabel(r'$\log_{10}(L)$', fontsize = 22)
+        ax2.set_xlabel(r'$\log_{2}(L)$' if mode == 'D1' else r'$\log_{10}(L)$', fontsize = 22)
         
         plt.tight_layout()
-        # plt.show()
 
         if save == True:
             # This is the two-panel result (image + scaling plot)
@@ -260,8 +284,8 @@ def plot_scaling_results(f_name,
             plt.scatter(np.log10(sizes), np.log10(measures), color='black')
             plt.plot(np.log10(sizes), fit[0] * np.log10(sizes) + fit[1], color='red')
         elif mode == 'D1':
-            plt.scatter(np.log10(sizes), measures, color='black')
-            plt.plot(np.log10(sizes), fit[0] * -np.log2(1/sizes) + fit[1], color='red')
+            plt.scatter(np.log2(sizes), measures, color='black')
+            plt.plot(np.log2(sizes), fit[0] * np.log2(sizes) + fit[1], color='red')
         elif mode == 'D2':
             log_sizes = np.log10(sizes)
             log_measures = np.log10(measures)
@@ -270,47 +294,20 @@ def plot_scaling_results(f_name,
 
         plt.title(f"{os.path.splitext(f_name)[0]}", fontsize=22)
 
-        # Build richer legend using legend_info when available
-        lines = [
-            f"D Value: {np.round(d_value, 2)}",
-            f"$R^2$ = {np.round(r2, 5)}",
-        ]
-        if legend_info is not None:
-            smallest_feature = legend_info.get('smallest_feature_width', None)
-            if smallest_feature is not None:
-                lines.append(f"Smallest feature: {np.round(smallest_feature, 1)}")
-            min_box = legend_info.get('min_box_size', np.round(sizes.min()))
-            max_box = legend_info.get('max_box_size', np.round(sizes.max()))
-            lines.append(f"Fine cut-off = {np.round(min_box)}")
-            lines.append(f"Coarse cut-off = {np.round(max_box)}")
-            img_w = legend_info.get('image_width', None)
-            img_h = legend_info.get('image_height', None)
-            if img_w is not None and img_h is not None:
-                lines.append(f"Image width: {img_w}")
-                lines.append(f"Image height: {img_h}")
-            mag = legend_info.get('magnificiation_range', None)
-            if mag is not None:
-                lines.append(f"Magnification range: {mag}")
-        else:
-            # Fallback to minimal info if legend_info is missing
-            lines.append(f"Smallest box size (L) = {np.round(sizes.min())}")
-            lines.append(f"Largest box size (L) = {np.round(sizes.max())}")
-
-        bc_info_text = "\n".join(lines)
-
-        plt.text(
-            0.65,
-            0.95,
-            bc_info_text,
-            fontsize=18,
-            transform=plt.gca().transAxes,
-            verticalalignment='top',
-            bbox=dict(boxstyle="round", facecolor="#e9f1f7", alpha=0.6, edgecolor="#cbd5e1"),
-        )
+        if legend and legend_text:
+            plt.text(
+                legend_x or 0.65,
+                0.95,
+                legend_text,
+                fontsize=18,
+                transform=plt.gca().transAxes,
+                verticalalignment='top',
+                bbox=dict(boxstyle="round", facecolor="#e9f1f7", alpha=0.6, edgecolor="#cbd5e1"),
+            )
         plt.grid(True)
         plt.tick_params(axis='both', which='major', labelsize=16)
-        plt.xlabel(r'$\log(L)$', fontsize=18)
-        plt.ylabel(r'$\log(N_L)$', fontsize=18)
+        plt.xlabel(r'$\log_2(L)$' if mode == 'D1' else r'$\log_{10}(L)$', fontsize=18)
+        plt.ylabel({'D1': r'$H(L)$', 'D2': r'$\log_{10}(C_L)$'}.get(mode, r'$\log_{10}(N_L)$'), fontsize=18)
         plt.tight_layout()
 
         if save == True:
@@ -460,21 +457,15 @@ def plot_object_outlines(image, largest_object, smallest_object, invert=False, f
             warnings.warn(f"Skipping {label}: object mask is too small ({obj_mask.shape}).")
             return
         
+        # One line for all contours (NaN breaks between them): thousands of separate lines are slow to draw.
         contours = find_contours(obj_mask, level=0.5)
-        
-        for contour in contours:
-            
-            contour[:, 0] += obj.bbox[0]
-            contour[:, 1] += obj.bbox[1]
-            
-            ax.plot(contour[:, 1], contour[:, 0], linewidth=2, color=color)
-        
-        ax.plot([], [], color=color, linewidth=2, label=label)
+        nan = np.full((1, 2), np.nan)
+        path = np.concatenate([part for contour in contours for part in (contour, nan)]) if contours else np.empty((0, 2))
+        ax.plot(path[:, 1] + obj.bbox[1], path[:, 0] + obj.bbox[0], linewidth=2, color=color, label=label)
 
     plot_contours(largest_object, 'red', 'Largest Object Outline')
     plot_contours(smallest_object, 'blue', 'Min Feature Width Object')
     
-    #ax.legend(loc='upper right')
     ax.axis('off')  
     plt.tight_layout()
 
@@ -648,7 +639,7 @@ def show_image_info(fname,
     if save == True:
         if save_path is not None:
             # This is just the image with info text - not used by GUI
-            save_file = os.path.join(save_path, f"image_info.png")
+            save_file = os.path.join(save_path, "image_info.png")
             fig.savefig(save_file, bbox_inches='tight')
             plt.close(fig)
         else:

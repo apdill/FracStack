@@ -319,6 +319,106 @@ def measure_lacunarity(input_array,
     return result
 
 
+_PANELS = {  # mode: (title, D label, x transform, y is log10 of the measure, x label, y label)
+    'D0': ('Fractal Dimension', r'$D_0$', np.log10, True, r'Log($\epsilon$)', r'Log($N(\epsilon)$)'),
+    'D1': ('Information Dimension', r'$D_1$', np.log2, False, r'Log$_2$($\epsilon$)', r'$H(\epsilon)$'),
+}
+
+
+def _scaling_xy(mode, sizes, measures):
+    _, _, xlog, ylog, _, _ = _PANELS[mode]
+    sizes, measures = np.asarray(sizes), np.asarray(measures)
+    return xlog(sizes), (np.log10(measures) if ylog else measures)
+
+
+def _portfolio_dimension(input_array, padded_array, mode, use_dynamic, dynamic_kwargs, box_kwargs, fit_kwargs):
+    """Measure one dimension for portfolio_plot: fitted points, fit line, D, R², CI and the dynamic result."""
+    if use_dynamic:
+        dyn = dynamic_boxcount(input_array, mode=mode, **dynamic_kwargs)
+        sizes, measures = dyn['optimal_sizes'], dyn['optimal_measures']
+        x, y = _scaling_xy(mode, sizes, measures)
+        w = np.sqrt(measures) if fit_kwargs['use_weighted_fit'] else None
+        return {'sizes': sizes, 'measures': measures, 'D': dyn['D_value'], 'R2': dyn['R2'],
+                'fit': np.polyfit(x, y, 1, w=w), 'ci_low': dyn['ci_low'], 'ci_high': dyn['ci_high'],
+                'ci_type': dyn['ci_type'], 'dynamic': dyn}
+    sizes, measures = boxcount(padded_array, mode=mode, **box_kwargs)
+    sizes, measures, d, fit, r2, ci_low, ci_high = compute_dimension(sizes, measures, mode=mode, **fit_kwargs)
+    return {'sizes': sizes, 'measures': measures, 'D': d, 'R2': r2, 'fit': fit, 'ci_low': ci_low,
+            'ci_high': ci_high, 'ci_type': fit_kwargs['bootstrap_method'] if fit_kwargs['use_bootstrap_ci'] else 't',
+            'dynamic': None}
+
+
+def _plot_portfolio_panel(ax, mode, res, vertical_lines):
+    title, label, xlog, _, xlabel, ylabel = _PANELS[mode]
+    x, y = _scaling_xy(mode, res['sizes'], res['measures'])
+    line = res['fit'][0] * x + res['fit'][1]
+    dyn = res['dynamic']
+    if dyn is not None:
+        ax.scatter(*_scaling_xy(mode, dyn['global_sizes'], dyn['global_measures']),
+                   color='lightgray', alpha=0.5, s=20, label='Global data')
+        ax.scatter(x, y, color='black', s=40, label='Optimal range')
+        ax.plot(x, line, color='red', linewidth=2)
+        ax.legend(fontsize=12)
+        title += f" (Dynamic: {dyn['optimal_range'][0]:.0f}-{dyn['optimal_range'][1]:.0f})"
+    else:
+        ax.scatter(x, y, color='black')
+        ax.plot(x, line, color='red')
+    ax.text(0.7, 0.95, f"{label} = {res['D']:.3f}\n$R^2$ = {res['R2']:.5f}",
+            transform=ax.transAxes, fontsize=18, verticalalignment='top', bbox=dict(boxstyle="round", alpha=0.3))
+    if vertical_lines is not None and len(vertical_lines) > 0:
+        xlim, ylim = ax.get_xlim(), ax.get_ylim()
+        for vline in vertical_lines:
+            ax.axvline(x=xlog(vline), color='red', linestyle='--', alpha=0.8, linewidth=2)
+        ax.set_xlim(xlim)  # keep the lines from widening the axes
+        ax.set_ylim(ylim)
+    else:
+        ax.grid(True)
+    ax.set_title(title, fontsize=22)
+    ax.set_xlabel(xlabel, fontsize=18)
+    ax.set_ylabel(ylabel, fontsize=18)
+
+
+def _plot_portfolio(input_array, results, figsize, vertical_lines, show_plot, save_path):
+    fig, axes = plt.subplots(1, len(results) + 1,
+                             figsize=figsize if len(results) == 2 else (figsize[0] * 2 / 3, figsize[1]))
+    axes[0].imshow(input_array, cmap='gray')
+    axes[0].set_title('Fractal Binary Image', fontsize=22)
+    axes[0].axis('off')
+    for ax, (mode, res) in zip(axes[1:], results.items()):
+        _plot_portfolio_panel(ax, mode, res, vertical_lines)
+    plt.tight_layout()
+    if show_plot:
+        plt.show()
+    if save_path is not None:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+    plt.close(fig)
+
+
+def _portfolio_summary(input_array, results, min_size, max_size, num_sizes, num_offsets, use_dynamic,
+                       compute_dimensions, custom_sizes):
+    info = {
+        'min_box_size': min_size if custom_sizes is None else custom_sizes.min(),
+        'max_box_size': max_size if custom_sizes is None else custom_sizes.max(),
+        'num_sizes': num_sizes if custom_sizes is None else len(custom_sizes),
+        'num_offsets': num_offsets,
+        'image_width': input_array.shape[1],
+        'image_height': input_array.shape[0],
+        'use_dynamic': use_dynamic,
+        'compute_dimensions': compute_dimensions,
+        'ci_type': list(results.values())[-1]['ci_type'],
+        'custom_sizes': custom_sizes is not None,
+        'actual_sizes': custom_sizes.tolist() if custom_sizes is not None else None,
+    }
+    for mode, res in results.items():
+        info.update({mode: res['D'], f'{mode}_R2': res['R2'], f'{mode}_ci_low': res['ci_low'],
+                     f'{mode}_ci_high': res['ci_high'], f'{mode}_confidence_interval': (res['ci_low'], res['ci_high'])})
+        dyn = res['dynamic']
+        if dyn is not None:
+            info.update({f'{mode}_optimal_range': dyn['optimal_range'], f'{mode}_decade_span': dyn['decade_span'],
+                         f'{mode}_num_candidates': dyn['num_candidates_tested']})
+    return info
+
+
 def portfolio_plot(input_array = None,
                 min_size=16, 
                 max_size=None, 
@@ -364,11 +464,12 @@ def portfolio_plot(input_array = None,
     Parameters
     ----------
     input_array : np.ndarray
-        2D binary image array to analyze. Must contain only 0s and 1s.
+        2D image array to analyze (binary unless mass='intensity').
     min_size : int, default 16
         Minimum box size in pixels for the analysis
     max_size : int, optional
-        Maximum box size in pixels. Defaults to min(array.shape)//4 if not specified.
+        Maximum box size in pixels. Defaults to a fifth of the shorter side
+        (`default_max_size`).
     num_sizes : int, default 100
         Number of box sizes to test, distributed geometrically between min and max
     num_offsets : int, default 100
@@ -462,12 +563,12 @@ def portfolio_plot(input_array = None,
         - 'D1' : float - Information dimension (if computed)
         - 'D1_R2' : float - R² value for D1 fit (if computed)
         
-        Confidence Intervals (if bootstrap enabled):
+        Confidence Intervals (bootstrap if enabled, otherwise t-based):
         - 'D0_ci_low', 'D0_ci_high' : float - D0 confidence bounds
         - 'D1_ci_low', 'D1_ci_high' : float - D1 confidence bounds
         - 'D0_confidence_interval' : tuple - D0 confidence interval
         - 'D1_confidence_interval' : tuple - D1 confidence interval
-        - 'ci_type' : str - Type of confidence interval used
+        - 'ci_type' : str - bootstrap_method, or 't'
         
         Analysis Parameters:
         - 'min_box_size', 'max_box_size' : int - Size range used
@@ -575,300 +676,62 @@ def portfolio_plot(input_array = None,
     get_pairwise_slopes : Slope calculation function
     """
     
+    if compute_dimensions not in ('D0', 'D1', 'both'):
+        raise ValueError("compute_dimensions must be 'D0', 'D1', or 'both'")
     input_array = as_mass(input_array, mass)
-
+    save_path = None
     if save_dir is not None:
         assert f_name is not None, "f_name must be provided if save_dir is provided"
+        os.makedirs(save_dir, exist_ok=True)
         save_path = os.path.join(save_dir, f_name)
-        if not os.path.exists(save_dir):
-            os.makedirs(save_dir)
 
-    # Handle custom sizes - disable dynamic mode if custom sizes provided
     if custom_sizes is not None:
         custom_sizes = np.array(custom_sizes, dtype=int)
-        use_dynamic = False  # Force standard mode with custom sizes
-        # Set max_size to largest custom size for padding
+        use_dynamic = False
         max_size = np.max(custom_sizes)
         if verbose:
             print(f"Using custom sizes: {len(custom_sizes)} sizes from {custom_sizes.min()} to {custom_sizes.max()}")
-    else:
-        # Set default max_size if None before padding
-        if max_size is None:
-            max_size = default_max_size(input_array.shape)
-    
+    elif max_size is None:
+        max_size = default_max_size(input_array.shape)
     padded_input_array = input_array if pad_factor is None else pad_image_for_boxcounting(input_array, max_size, pad_factor=pad_factor)
 
     lacunarity = None
     if include_lacunarity:
         lacunarity = measure_lacunarity(input_array, **{'mass': mass, **(lacunarity_kwargs or {})})
 
-    # Validate compute_dimensions parameter
-    if compute_dimensions not in ['D0', 'D1', 'both']:
-        raise ValueError("compute_dimensions must be 'D0', 'D1', or 'both'")
-    
-    # Initialize variables
-    d_value_d0 = d_value_d1 = None
-    r2_d0 = r2_d1 = None
-    valid_sizes_d0 = valid_sizes_d1 = None
-    valid_counts = valid_entropies = None
-    fit_d0 = fit_d1 = None
-    global_sizes_d0 = global_sizes_d1 = None
-    global_counts = global_entropies = None
-    
-    if use_dynamic:
-        # Set up default dynamic parameters if not provided
-        if dynamic_params is None:
-            dynamic_params = {
-                'global_min_size': min_size,
-                'global_max_size': max_size,
-                'min_decade_span': 1.0,
-                'min_points': 10,
-                'num_sizes': num_sizes,
-                'num_offsets': num_offsets,
-                'show_progress': False,
-                'stretch': False,
-                'min_R2': 0.9985,
-                'use_plateau_detection': False,
-                'plateau_window': 4,
-                'plateau_tol': 0.01,
-                'plateau_method': 'pairwise_first',
-                'pairwise_tol': 0.01,
-                'use_occupancy_filter': False,
-                'occ_low': 0.05,
-                'occ_high': 0.95,
-                'verbose': False,
-            }
-        dynamic_kwargs = {'pad_factor': pad_factor, 'use_weighted_fit': use_weighted_fit, 'mass': mass, **dynamic_params}
-        
-        # Dynamic D0 analysis (if requested)
-        if compute_dimensions in ['D0', 'both']:
-            dynamic_result_d0 = dynamic_boxcount(input_array, mode='D0', use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, 
-                                                use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method, 
-                                                n_bootstrap=n_bootstrap, bootstrap_seed=bootstrap_seed, **dynamic_kwargs)
-            
-            ci_type = dynamic_result_d0['ci_type']
-            ci_low = dynamic_result_d0['ci_low']
-            ci_high = dynamic_result_d0['ci_high']
-            
-            # Extract optimal D0 data
-            valid_sizes_d0 = dynamic_result_d0['optimal_sizes']
-            valid_counts = dynamic_result_d0['optimal_measures']
-            d_value_d0 = dynamic_result_d0['D_value']
-            r2_d0 = dynamic_result_d0['R2']
-            
-            # Get global D0 data for plotting context
-            global_sizes_d0 = dynamic_result_d0['global_sizes']
-            global_counts = dynamic_result_d0['global_measures']
-            
-            # Calculate linear fits for plotting
-            if use_weighted_fit:
-                fit_d0 = np.polyfit(np.log10(valid_sizes_d0), np.log10(valid_counts), 1, w=np.sqrt(valid_counts))
-            else:
-                fit_d0 = np.polyfit(np.log10(valid_sizes_d0), np.log10(valid_counts), 1)
-        
-        # Dynamic D1 analysis (if requested)
-        if compute_dimensions in ['D1', 'both']:
-            dynamic_result_d1 = dynamic_boxcount(input_array, mode='D1', seed=seed, offset_sampling=offset_sampling, 
-                                                use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method, 
-                                                n_bootstrap=n_bootstrap, bootstrap_seed=bootstrap_seed, **dynamic_kwargs)
-            
-            ci_type = dynamic_result_d1['ci_type']
-            ci_low = dynamic_result_d1['ci_low']
-            ci_high = dynamic_result_d1['ci_high']
-            
-            # Extract optimal D1 data
-            valid_sizes_d1 = dynamic_result_d1['optimal_sizes']
-            valid_entropies = dynamic_result_d1['optimal_measures']
-            d_value_d1 = dynamic_result_d1['D_value']
-            r2_d1 = dynamic_result_d1['R2']
-            
-            # Get global D1 data for plotting context
-            global_sizes_d1 = dynamic_result_d1['global_sizes']
-            global_entropies = dynamic_result_d1['global_measures']
-            
-            # Calculate linear fits for plotting
-            if use_weighted_fit:
-                fit_d1 = np.polyfit(np.log2(valid_sizes_d1), valid_entropies, 1, w=np.sqrt(valid_entropies))
-            else:
-                fit_d1 = np.polyfit(np.log2(valid_sizes_d1), valid_entropies, 1)
-        
-    else:
-        # Standard box counting approach
-        if custom_sizes is not None:
-            if compute_dimensions in ['D0', 'both']:
-                sizes, counts = boxcount(padded_input_array, mode='D0', sizes=custom_sizes, num_offsets=num_offsets, sparse_threshold=sparse_threshold, use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, mass=mass)
-                valid_sizes_d0, valid_counts, d_value_d0, fit_d0, r2_d0, ci_low_d0, ci_high_d0 = compute_dimension(sizes, counts, mode='D0', use_weighted_fit=use_weighted_fit, use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, random_seed=bootstrap_seed)
-                ci_type = bootstrap_method
-                ci_low = ci_low_d0
-                ci_high = ci_high_d0
-                
-            if compute_dimensions in ['D1', 'both']:
-                sizes, counts = boxcount(padded_input_array, mode='D1', sizes=custom_sizes, num_offsets=num_offsets, seed=seed, offset_sampling=offset_sampling, mass=mass)
-                valid_sizes_d1, valid_entropies, d_value_d1, fit_d1, r2_d1, ci_low_d1, ci_high_d1 = compute_dimension(sizes, counts, mode='D1', use_weighted_fit=use_weighted_fit, use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, random_seed=bootstrap_seed)
-                ci_type = bootstrap_method
-                # Only update ci_low/ci_high if D1 is the only dimension being computed
-                if compute_dimensions == 'D1':
-                    ci_low = ci_low_d1
-                    ci_high = ci_high_d1
-        else:
-            # Standard box counting approach with automatic size generation
-            if compute_dimensions in ['D0', 'both']:
-                sizes, counts = boxcount(padded_input_array, mode='D0', min_size=min_size, max_size=max_size, num_sizes=num_sizes, num_offsets=num_offsets, sparse_threshold=sparse_threshold, use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, mass=mass)
-                valid_sizes_d0, valid_counts, d_value_d0, fit_d0, r2_d0, ci_low_d0, ci_high_d0 = compute_dimension(sizes, counts, mode='D0', use_weighted_fit=use_weighted_fit, use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, random_seed=bootstrap_seed)
-                ci_type = bootstrap_method
-                ci_low = ci_low_d0
-                ci_high = ci_high_d0
-                
-            if compute_dimensions in ['D1', 'both']:
-                sizes, counts = boxcount(padded_input_array, mode='D1', min_size=min_size, max_size=max_size, num_sizes=num_sizes, num_offsets=num_offsets, sparse_threshold=sparse_threshold, use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, mass=mass)
-                valid_sizes_d1, valid_entropies, d_value_d1, fit_d1, r2_d1, ci_low_d1, ci_high_d1 = compute_dimension(sizes, counts, mode='D1', use_weighted_fit=use_weighted_fit, use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, random_seed=bootstrap_seed)
-                ci_type = bootstrap_method
-                ci_low = ci_low_d1
-                ci_high = ci_high_d1
-            
-    # Quality checks (only if D0 was computed)
-    if d_value_d0 is not None:
-        if target_D0 is None:
-            target_D0 = d_value_d0
-        
-        D0_D1_check = np.abs(d_value_d0 - target_D0) > D0_D1_threshold
-        R2_check = r2_d0 < R2_D0_threshold  
-        D0_check = np.abs(d_value_d0 - target_D0) > D0_threshold
+    if dynamic_params is None:
+        dynamic_params = {
+            'global_min_size': min_size, 'global_max_size': max_size, 'min_decade_span': 1.0, 'min_points': 10,
+            'num_sizes': num_sizes, 'num_offsets': num_offsets, 'show_progress': False, 'stretch': False,
+            'min_R2': 0.9985, 'use_plateau_detection': False, 'plateau_window': 4, 'plateau_tol': 0.01,
+            'plateau_method': 'pairwise_first', 'pairwise_tol': 0.01, 'use_occupancy_filter': False,
+            'occ_low': 0.05, 'occ_high': 0.95, 'verbose': False,
+        }
+    bootstrap = dict(use_bootstrap_ci=use_bootstrap_ci, bootstrap_method=bootstrap_method,
+                     n_bootstrap=n_bootstrap)
+    dynamic_kwargs = {'pad_factor': pad_factor, 'use_weighted_fit': use_weighted_fit, 'mass': mass,
+                      'use_min_count': use_min_count, 'seed': seed, 'offset_sampling': offset_sampling,
+                      'bootstrap_seed': bootstrap_seed, **bootstrap, **dynamic_params}
+    box_kwargs = dict(sizes=custom_sizes, min_size=min_size, max_size=max_size, num_sizes=num_sizes,
+                      num_offsets=num_offsets, sparse_threshold=sparse_threshold, use_min_count=use_min_count,
+                      seed=seed, offset_sampling=offset_sampling, mass=mass)
+    fit_kwargs = dict(use_weighted_fit=use_weighted_fit, random_seed=bootstrap_seed, **bootstrap)
+    modes = ['D0', 'D1'] if compute_dimensions == 'both' else [compute_dimensions]
+    results = {mode: _portfolio_dimension(input_array, padded_input_array, mode, use_dynamic, dynamic_kwargs,
+                                          box_kwargs, fit_kwargs)
+               for mode in modes}
 
-        if D0_D1_check or R2_check or D0_check:
-            d1_str = f", D1 = {d_value_d1:.3f}" if d_value_d1 is not None else ""
+    if 'D0' in results:  # quality control
+        d0, r2_d0 = results['D0']['D'], results['D0']['R2']
+        target = d0 if target_D0 is None else target_D0
+        if abs(d0 - target) > D0_D1_threshold or r2_d0 < R2_D0_threshold or abs(d0 - target) > D0_threshold:
             if verbose:
-                print(f"Skipping, D0 = {d_value_d0:.3f}{d1_str}, r2 = {r2_d0:.6f}")
+                d1_str = f", D1 = {results['D1']['D']:.3f}" if 'D1' in results else ""
+                print(f"Skipping, D0 = {d0:.3f}{d1_str}, r2 = {r2_d0:.6f}")
             return None
-    
-    # Determine number of subplots based on computed dimensions
-    if compute_dimensions == 'D0':
-        num_plots = 2
-        figsize_adjusted = (figsize[0] * 2/3, figsize[1])  # Adjust figure width
-    elif compute_dimensions == 'D1':
-        num_plots = 2
-        figsize_adjusted = (figsize[0] * 2/3, figsize[1])  # Adjust figure width
-    else:  # 'both'
-        num_plots = 3
-        figsize_adjusted = figsize
-    
-    # Always create the figure (whether we show it or not)
-    fig, axes = plt.subplots(1, num_plots, figsize=figsize_adjusted)
-    if num_plots == 1:
-        axes = [axes]  # Ensure axes is always a list
-    
-    # First subplot is always the image
-    axes[0].imshow(input_array, cmap='gray')
-    axes[0].set_title('Fractal Binary Image', fontsize=22)
-    axes[0].axis('off')
-    
-    plot_idx = 1  # Start from second subplot
-    
-    # D0 plot with dynamic range highlighting (if computed)
-    if d_value_d0 is not None:
-        ax = axes[plot_idx]
-        
-        if use_dynamic:
-            # Plot global data lightly
-            ax.scatter(np.log10(global_sizes_d0), np.log10(global_counts), 
-                       color='lightgray', alpha=0.5, s=20, label='Global data')
-            # Plot optimal range prominently
-            ax.scatter(np.log10(valid_sizes_d0), np.log10(valid_counts), 
-                       color='black', s=40, label='Optimal range')
-            ax.plot(np.log10(valid_sizes_d0), fit_d0[0] * np.log10(valid_sizes_d0) + fit_d0[1], 
-                    color='red', linewidth=2)
-            ax.legend(fontsize=12)
-            title_suffix = f" (Dynamic: {dynamic_result_d0['optimal_range'][0]:.0f}-{dynamic_result_d0['optimal_range'][1]:.0f})"
-        else:
-            ax.scatter(np.log10(valid_sizes_d0), np.log10(valid_counts), color='black')
-            ax.plot(np.log10(valid_sizes_d0), fit_d0[0] * np.log10(valid_sizes_d0) + fit_d0[1], color='red')
-            title_suffix = ""
-            
-        ax.text(0.7, 0.95, fr'$D_0$ = {d_value_d0:.3f}' '\n' fr'$R^2$ = {r2_d0:.5f}', 
-                transform=ax.transAxes, fontsize=18, verticalalignment='top', 
-                bbox=dict(boxstyle="round", alpha=0.3))
-        
-        # Store current axis limits before adding vertical lines
-        xlim_before = ax.get_xlim()
-        ylim_before = ax.get_ylim()
-        
-        # Add vertical lines if specified
-        if vertical_lines is not None and len(vertical_lines) > 0:
-            for vline in vertical_lines:
-                ax.axvline(x=np.log10(vline), color='red', linestyle='--', alpha=0.8, linewidth=2)
-            # Restore original axis limits to prevent vertical lines from changing them
-            ax.set_xlim(xlim_before)
-            ax.set_ylim(ylim_before)
-        else:
-            # Only show grid if no vertical lines are present
-            ax.grid(True)
-        
-        ax.set_title(f'Fractal Dimension{title_suffix}', fontsize=22)
-        ax.set_xlabel(r'Log($\epsilon$)', fontsize=18)
-        ax.set_ylabel(r'Log($N(\epsilon)$)', fontsize=18)
-        
-        plot_idx += 1
 
-    # D1 plot with dynamic range highlighting (if computed)
-    if d_value_d1 is not None:
-        ax = axes[plot_idx]
-        
-        if use_dynamic:
-            # Plot global data lightly
-            ax.scatter(np.log2(global_sizes_d1), global_entropies, 
-                       color='lightgray', alpha=0.5, s=20, label='Global data')
-            # Plot optimal range prominently
-            ax.scatter(np.log2(valid_sizes_d1), valid_entropies, 
-                       color='black', s=40, label='Optimal range')
-            ax.plot(np.log2(valid_sizes_d1), fit_d1[0] * np.log2(valid_sizes_d1) + fit_d1[1], 
-                    color='red', linewidth=2)
-            ax.legend(fontsize=12)
-            title_suffix = f" (Dynamic: {dynamic_result_d1['optimal_range'][0]:.0f}-{dynamic_result_d1['optimal_range'][1]:.0f})"
-        else:
-            ax.scatter(np.log2(valid_sizes_d1), valid_entropies, color='black')
-            ax.plot(np.log2(valid_sizes_d1), fit_d1[0] * np.log2(valid_sizes_d1) + fit_d1[1], color='red')
-            title_suffix = ""
-            
-        ax.text(0.7, 0.95, fr'$D_1$ = {d_value_d1:.3f}' '\n' fr'$R^2$ = {r2_d1:.5f}', 
-                transform=ax.transAxes, fontsize=18, verticalalignment='top', 
-                bbox=dict(boxstyle="round", alpha=0.3))
-        
-        # Store current axis limits before adding vertical lines
-        xlim_before = ax.get_xlim()
-        ylim_before = ax.get_ylim()
-        
-        # Add vertical lines if specified
-        if vertical_lines is not None and len(vertical_lines) > 0:
-            for vline in vertical_lines:
-                ax.axvline(x=np.log2(vline), color='red', linestyle='--', alpha=0.8, linewidth=2)
-            # Restore original axis limits to prevent vertical lines from changing them
-            ax.set_xlim(xlim_before)
-            ax.set_ylim(ylim_before)
-        else:
-            # Only show grid if no vertical lines are present
-            ax.grid(True)
-        
-        ax.set_title(f'Information Dimension{title_suffix}', fontsize=22)
-        ax.set_xlabel(r'Log$_2$($\epsilon$)', fontsize=18)
-        ax.set_ylabel(r'$H(\epsilon)$', fontsize=18)
-
-    plt.tight_layout()
-    
-    # Only show the plot if requested
-    if show_plot:
-        plt.show()
-    
-    # Save the figure if save directory is provided
-    if save_dir is not None:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    
-    # Close the figure to free memory
-    plt.close(fig)
-
+    _plot_portfolio(input_array, results, figsize, vertical_lines, show_plot, save_path)
     if lacunarity is not None and np.any(np.isfinite(lacunarity['lacunarity'])):
-        lac_plot_path = None
-        if save_dir is not None and f_name is not None:
-            lac_plot_path = os.path.join(save_dir, f"{f_name}_lacunarity.png")
         plot_lacunarity_curve(
             sizes=lacunarity['sizes'],
             lacunarity=lacunarity['lacunarity'],
@@ -876,87 +739,22 @@ def portfolio_plot(input_array = None,
             variance=lacunarity['variance'],
             window_counts=lacunarity['window_counts'],
             show=show_lacunarity,
-            save_path=lac_plot_path,
+            save_path=None if save_dir is None else os.path.join(save_dir, f"{f_name}_lacunarity.png"),
             title=f_name,
         )
 
-    # Prepare return dictionary (only include computed dimensions)
-    image_info_dict = {
-        'min_box_size': min_size if custom_sizes is None else custom_sizes.min(),
-        'max_box_size': max_size if custom_sizes is None else custom_sizes.max(),
-        'num_sizes': num_sizes if custom_sizes is None else len(custom_sizes),
-        'num_offsets': num_offsets,
-        'image_width': input_array.shape[1],
-        'image_height': input_array.shape[0],
-        'use_dynamic': use_dynamic,
-        'compute_dimensions': compute_dimensions,
-        'ci_type': ci_type,
-        'custom_sizes': custom_sizes is not None,
-        'actual_sizes': custom_sizes.tolist() if custom_sizes is not None else None
-    }
-    
-    # Add D0 metrics if computed
-    if d_value_d0 is not None:
-        image_info_dict.update({
-            'D0': d_value_d0,
-            'D0_R2': r2_d0
-        })
-        
-        # Add D0 confidence intervals if not using dynamic mode
-
-        image_info_dict.update({
-            'D0_ci_low': ci_low,
-            'D0_ci_high': ci_high,
-            'D0_confidence_interval': (ci_low, ci_high)
-        })
-        
-        # Add D0 dynamic-specific information if applicable
-        if use_dynamic:
-            image_info_dict.update({
-                'D0_optimal_range': dynamic_result_d0['optimal_range'],
-                'D0_decade_span': dynamic_result_d0['decade_span'],
-                'D0_confidence_interval': dynamic_result_d0['confidence_interval'],
-                'D0_num_candidates': dynamic_result_d0['num_candidates_tested']
-            })
-    
-    # Add D1 metrics if computed
-    if d_value_d1 is not None:
-        image_info_dict.update({
-            'D1': d_value_d1,
-            'D1_R2': r2_d1
-        })
-        
-        image_info_dict.update({
-            'D1_ci_low': ci_low,
-            'D1_ci_high': ci_high,
-            'D1_confidence_interval': (ci_low, ci_high)
-        })
-        
-        # Add D1 dynamic-specific information if applicable
-        if use_dynamic:
-            image_info_dict.update({
-                'D1_optimal_range': dynamic_result_d1['optimal_range'],
-                'D1_decade_span': dynamic_result_d1['decade_span'],
-                'D1_confidence_interval': dynamic_result_d1['confidence_interval'],
-                'D1_num_candidates': dynamic_result_d1['num_candidates_tested']
-            })
-
+    info = _portfolio_summary(input_array, results, min_size, max_size, num_sizes, num_offsets, use_dynamic,
+                              compute_dimensions, custom_sizes)
     if lacunarity is not None:
-        image_info_dict['lacunarity'] = lacunarity
-
-
+        info['lacunarity'] = lacunarity
     if include_slope_analysis:
-        if vertical_lines is not None:
-            slopes, second_order_slopes = plot_pairwise_slopes(input_array, mode=r'$D_0$', plot_second_order=True, min_size=min_size, max_size=max_size, num_sizes=num_sizes, num_offsets=num_offsets, sparse_threshold=sparse_threshold, use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, figsize=figsize, vertical_lines=vertical_lines, save_path=save_path, mass=mass)
-        else:
-            slopes, second_order_slopes = plot_pairwise_slopes(input_array, mode=r'$D_0$', plot_second_order=True, min_size=min_size, max_size=max_size, num_sizes=num_sizes, num_offsets=num_offsets, sparse_threshold=sparse_threshold, use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, figsize=figsize, save_path=save_path, mass=mass)
-        
-        image_info_dict.update({
-            'slopes': slopes,
-            'second_order_slopes': second_order_slopes
-        })
-
-    return image_info_dict
+        slopes_path = None if save_dir is None else os.path.join(save_dir, f"{os.path.splitext(f_name)[0]}_slopes.png")
+        info['slopes'], info['second_order_slopes'] = plot_pairwise_slopes(
+            input_array, mode='D0', plot_second_order=True, min_size=min_size, max_size=max_size,
+            num_sizes=num_sizes, num_offsets=num_offsets, sparse_threshold=sparse_threshold,
+            use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling, figsize=figsize,
+            vertical_lines=vertical_lines, save_path=slopes_path, mass=mass)
+    return info
 
 
 def plot_pairwise_slopes(input_array, 
@@ -1187,6 +985,65 @@ def plot_pairwise_slopes(input_array,
         return slopes
 
 
+def _load_for_analysis(input_array, image_path, save_path, threshold, invert, edge_detection, mass, verbose):
+    """The array to analyze and the name its outputs are saved under."""
+    if image_path is not None:
+        f_name = os.path.basename(image_path)
+        if verbose:
+            print(f"Analyzing {'edge-detected' if edge_detection else 'original'} version of {f_name}")
+        return process_image_to_array(image_path, threshold=threshold, invert=invert, edge_detection=edge_detection,
+                                      mass=mass), f_name
+    if input_array is None:
+        raise ValueError("Either image_path or input_array must be provided.")
+    return input_array, ('input_array' if save_path is None else os.path.basename(save_path))
+
+
+def _output_dir(save_output, save_path, image_path, f_name, criteria):
+    """Where analyze_image writes its files: save_path, or a folder next to the image; None when not saving."""
+    if not save_output:
+        return None
+    if save_path is not None:
+        return save_path
+    if image_path is None:
+        raise ValueError("save_output with input_array needs save_path.")
+    save_path = os.path.join(os.path.dirname(image_path), os.path.splitext(f_name)[0] + f'_{criteria or ""}')
+    os.makedirs(save_path, exist_ok=True)
+    return save_path
+
+
+def _object_sizes(input_array, save_path, f_name):
+    """Largest and smallest object diameters and the minimum feature width, with their outlines plotted."""
+    largest_object, _, largest_diameter, smallest_diameter, min_feature_width, min_feature_object, labeled_image = \
+        find_largest_smallest_objects(input_array, save_dir=save_path, f_name=f_name, show=False)
+    plot_object_outlines(labeled_image, largest_object, min_feature_object, f_name=f_name, save_dir=save_path,
+                         largest_diameter=largest_diameter, smallest_diameter=smallest_diameter,
+                         min_feature_width=min_feature_width)
+    # Border-only patterns may have no eligible smallest object; report NaN for it.
+    return {'largest_diameter': np.nan if largest_diameter is None else largest_diameter,
+            'smallest_diameter': np.nan if smallest_diameter is None else smallest_diameter,
+            'min_feature_width': min_feature_width}
+
+
+def _save_analysis_files(save_path, f_name, fit, input_array, objects, min_size, max_size):
+    """image_properties.txt and the thresholded image as TIFF."""
+    with open(os.path.join(save_path, 'image_properties.txt'), mode='w') as file:
+        file.write(f"D-value for {f_name}: {fit['D']:.3f}\n")
+        file.write(f"R^2 value for fit {fit['R2']}\n\n")
+        file.write(f"Total pattern width: {input_array.shape[1]}\n")
+        file.write(f"Total pattern height: {input_array.shape[0]}\n\n")
+        if objects is not None:
+            file.write(f"Smallest object diameter: {objects['smallest_diameter']:.1f}\n")
+            file.write(f"Largest object diameter: {objects['largest_diameter']:.1f}\n\n")
+        file.write(f"min box width: {min_size:.1f}\n")
+        file.write(f"max box width: {max_size:.1f}\n\n")
+    as_uint8 = input_array.astype(np.uint8)
+    norm_array = ((as_uint8 - as_uint8.min()) / np.ptp(as_uint8) * 255).astype(np.uint8)
+    if norm_array.ndim == 3 and norm_array.shape[2] == 1:
+        norm_array = np.squeeze(norm_array, axis=2)
+    Image.fromarray(norm_array, mode='L').save(
+        os.path.join(save_path, f"{os.path.splitext(f_name)[0]}_thresholded.tif"), format='TIFF')
+
+
 def analyze_image(input_array = None,
                 image_path = None,
                 save_path = None,
@@ -1212,16 +1069,16 @@ def analyze_image(input_array = None,
                 n_bootstrap=1000,
                 bootstrap_seed=None,
                 mass='binary',
+                object_sizes=None,
+                legend_items=None,
                 verbose=False):
     """
-    Analyze a single image to calculate fractal dimension with comprehensive reporting and visualization.
-    
-    This function provides a complete single-image analysis workflow including image loading,
-    preprocessing, fractal dimension calculation, visualization, and results export. It is
-    designed for interactive analysis and detailed reporting of individual images.
-    
-    **Note**: This function contains legacy code patterns and may have redundant visualizations.
-    For production use, consider using `measure_dimension()` or `portfolio_plot()` instead.
+    Measure one image's dimension, with plots, object sizes and optional saved outputs.
+
+    Loads and thresholds the image (or takes an array), optionally measures its
+    largest and smallest objects, fits the dimension with `measure_dimension`,
+    plots the scaling result, and with save_output writes the plots,
+    image_properties.txt and the thresholded image as TIFF.
     
     Parameters
     ----------
@@ -1230,17 +1087,18 @@ def analyze_image(input_array = None,
     image_path : str, optional
         Path to image file to load and analyze. If None, input_array must be provided.
     save_path : str, optional
-        Custom path for saving results. If None and save_output=True, uses image_path directory.
+        Folder for saved outputs (also names the results when input_array is
+        given). If None with save_output=True, a folder next to image_path is used.
     save_output : bool, default False
         Whether to save analysis results, plots, and processed images to files
     mode : str, default 'D0'
-        Type of fractal dimension to compute. Currently only 'D0' (capacity dimension) is supported.
+        Dimension to measure: 'D0', 'D1' or 'D2'.
     invert : bool, default False
         Whether to invert the binary image after thresholding
-    threshold : int, default 150
-        Threshold value for image binarization (0-255 range)
+    threshold : int or 'min', default 'min'
+        Threshold for binarizing image_path (see `process_image_to_array`)
     edge_detection : bool, default False
-        Whether to apply Canny edge detection before thresholding
+        Whether to apply Canny edge detection after thresholding
     pad_factor : float, optional
         Padding factor for edge effect mitigation. If None, no padding is applied.
     min_size : int, default 16
@@ -1248,15 +1106,15 @@ def analyze_image(input_array = None,
     max_size : int, optional
         Maximum box size in pixels. Defaults to a fifth of the shorter side
         of the image (`default_max_size`).
-    num_sizes : int, default 100
+    num_sizes : int, default 50
         Number of box sizes to test, distributed geometrically between min and max
-    num_offsets : int, default 10
+    num_offsets : int, default 50
         Number of grid offset positions to test for each box size
     show_image : bool, default True
         Whether to display plots and visualizations during analysis
     plot_objects : bool, default False
         Whether to analyze and plot object outlines for size characterization
-    image_info : bool, default True
+    image_info : bool, default False
         Whether to display detailed information about the analysis results
     criteria : str, optional
         Additional criteria string appended to save paths for organization
@@ -1281,6 +1139,14 @@ def analyze_image(input_array = None,
         'binary': every non-zero pixel has unit mass (images loaded from
         image_path are thresholded). 'intensity': pixel values are the mass, for D1, D2 and
         lacunarity (D0 counts any non-zero pixel).
+    object_sizes : dict, optional
+        Object sizes from an earlier `find_largest_smallest_objects` run on the
+        same image ('largest_diameter', 'smallest_diameter',
+        'min_feature_width'). With plot_objects, they are reported instead of
+        analysing the objects again (no outline figures are drawn).
+    legend_items : iterable of str, optional
+        What the scaling plots' legend lists, as keys of
+        `fracstack.visualization.LEGEND_ITEMS` (default: all of them).
     verbose : bool, default False
         Print progress and summary messages.
 
@@ -1303,35 +1169,12 @@ def analyze_image(input_array = None,
         
     Notes
     -----
-    Legacy Function Characteristics:
-    
-    This function exhibits several legacy code patterns:
-    - Multiple redundant image displays (shows image twice)
-    - Mixed parameter validation approaches
-    - Hardcoded visualization settings
-    - Limited error handling
-    - Only supports D0 dimension calculation
-    
-    The function performs the following workflow:
-    1. **Input Validation**: Handles image loading or array input
-    2. **Preprocessing**: Applies thresholding and optional inversion
-    3. **Object Analysis**: Optionally analyzes object sizes and plots outlines
-    4. **Dimension Calculation**: Performs box counting analysis
-    5. **Visualization**: Creates scaling plots and displays results
-    6. **Export**: Saves results, plots, and processed images if requested
-    
-    File Outputs (if save_output=True):
-    - `image_properties.txt`: Text file with analysis summary
-    - `{filename}_thresholded.tif`: Processed binary image
-    - Various plot files generated by visualization functions
-    
-    Limitations:
-    - Only supports capacity dimension (D0)
-    - No dynamic range optimization
-    - Limited bootstrap support
-    - Redundant visualizations
-    - Legacy parameter handling
-    
+    Files written with save_output=True:
+    - `{name}_scaling_plot_{mode}_....png` and `{name}_result_{mode}_....png`
+    - `image_properties.txt`: D, R², image size, object sizes and box range
+    - `{name}_thresholded.tif`: the analyzed image
+    - object outline plots when plot_objects=True
+
     Examples
     --------
     >>> # Analyze image from file
@@ -1355,224 +1198,70 @@ def analyze_image(input_array = None,
     portfolio_plot : Advanced visualization and analysis
     analyze_images : Batch processing of multiple images
     """
-    if image_path is not None:
-        f_name = os.path.basename(image_path)
-        input_array = process_image_to_array(image_path, threshold=threshold, invert=invert, edge_detection=edge_detection,
-                                             mass=mass)
-        
-        # Log what type of image is being analyzed
-        if edge_detection:
-            if verbose:
-                print(f"Analyzing edge-detected version of {f_name}")
-        else:
-            if verbose:
-                print(f"Analyzing original version of {f_name}")
-            
-    elif input_array is not None and save_path is not None:
-        f_name = os.path.basename(save_path)
-    elif input_array is not None and save_path is None:
-        f_name = 'input_array'
-    elif input_array is None and save_path is None and image_path is None:  
-        raise ValueError("Either image_path or input_array must be provided. If input_array is provided, provide save_path as well.")
-    elif input_array is not None and save_path is None and image_path is None and save_output is True:
-        raise ValueError("If input_array is provided, provide save_path as well.")
-
+    input_array, f_name = _load_for_analysis(input_array, image_path, save_path, threshold, invert, edge_detection,
+                                             mass, verbose)
     if max_size is None:
         max_size = default_max_size(input_array.shape)
-
-    if criteria is None:
-        criteria = ''
-    
-    if save_output and save_path is None:
-        save_dir = os.path.dirname(image_path)
-        save_path = os.path.join(save_dir, os.path.splitext(f_name)[0] + f'_{criteria}')
-        if not os.path.exists(save_path):
-            os.makedirs(save_path)
-    elif save_output and save_path is not None:
-        save_path = save_path
-    else:
-        save_path = None
-        
-    # plt.figure(figsize=(11,11))
-    # plt.imshow(input_array, cmap='gray')
-    # plt.axis('off')
-    # plt.show()
-
-
-    # Initialize object-related variables to safe defaults to avoid UnboundLocalError
-    largest_object = None
-    smallest_object = None
-    labeled_image = None
-    largest_diameter = np.nan
-    smallest_diameter = np.nan
-    min_feature_width = np.nan
-    min_feature_object = None
-
+    save_path = _output_dir(save_output, save_path, image_path, f_name, criteria)
+    objects = None
     if plot_objects:
-        largest_object, smallest_object, largest_diameter, smallest_diameter, min_feature_width, min_feature_object, labeled_image = find_largest_smallest_objects(
-            input_array,
-            save_dir=save_path,
-            f_name=f_name,
-            show=False,
-        )
-        plot_object_outlines(labeled_image, largest_object, min_feature_object, f_name=f_name, save_dir=save_path,
-                           largest_diameter=largest_diameter, smallest_diameter=smallest_diameter, 
-                           min_feature_width=min_feature_width)
+        objects = dict(object_sizes) if object_sizes is not None else _object_sizes(input_array, save_path, f_name)
 
-
-    # Border-only patterns may have no eligible smallest object. Keep their
-    # valid fractal analysis and report the unavailable diameter as NaN.
-    largest_diameter = np.nan if largest_diameter is None else largest_diameter
-    smallest_diameter = np.nan if smallest_diameter is None else smallest_diameter
-
-    fit_info_dict = measure_dimension(input_array, mass=mass,
-                                      mode=mode, 
-                                      min_size=min_size, 
-                                      max_size=max_size, 
-                                      num_sizes=num_sizes, 
-                                      num_offsets=num_offsets, 
-                                      pad_factor=pad_factor, 
-                                      use_min_count=use_min_count, 
-                                      seed=seed, offset_sampling=offset_sampling, 
-                                      use_weighted_fit=use_weighted_fit,
-                                      use_bootstrap_ci=use_bootstrap_ci,
-                                      bootstrap_method=bootstrap_method,
-                                      n_bootstrap=n_bootstrap,
-                                      bootstrap_seed=bootstrap_seed)
-        
-    magnificiation_range = np.round(np.log10(max_size) - np.log10(min_size), decimals=2)
-    
+    fit = measure_dimension(input_array, mass=mass, mode=mode, min_size=min_size, max_size=max_size,
+                            num_sizes=num_sizes, num_offsets=num_offsets, pad_factor=pad_factor,
+                            use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling,
+                            use_weighted_fit=use_weighted_fit, use_bootstrap_ci=use_bootstrap_ci,
+                            bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, bootstrap_seed=bootstrap_seed)
     legend_info = {
         'min_box_size': min_size,
         'max_box_size': max_size,
-        'largest_diameter': largest_diameter,
-        'smallest_feature_width': min_feature_width,
+        'largest_diameter': np.nan if objects is None else objects['largest_diameter'],
+        'smallest_feature_width': np.nan if objects is None else objects['min_feature_width'],
         'image_width': input_array.shape[1],
         'image_height': input_array.shape[0],
-        'magnificiation_range': magnificiation_range
+        'magnificiation_range': np.round(np.log10(max_size) - np.log10(min_size), decimals=2),
     }
-    
-    # Always save the single-plot version (rich legend) for embedding
-    plot_scaling_results(
-        f_name,
-        invert=invert,
-        input_array=input_array,
-        sizes=fit_info_dict['valid_sizes'],
-        measures=fit_info_dict['valid_counts'],
-        d_value=fit_info_dict['D'],
-        fit=fit_info_dict['fit'],
-        r2=fit_info_dict['R2'],
-        mode=mode,
-        save=True,
-        save_path=save_path,
-        show_image=False,
-        legend_info=legend_info,
-    )
-
-    # Always save the two-panel version (image + scaling) when save_output=True
-    # This ensures the "result" figure is available for the GUI
-    if save_output:
-        plot_scaling_results(
-            f_name,
-            invert=invert,
-            input_array=input_array,
-            sizes=fit_info_dict['valid_sizes'],
-            measures=fit_info_dict['valid_counts'],
-            d_value=fit_info_dict['D'],
-            fit=fit_info_dict['fit'],
-            r2=fit_info_dict['R2'],
-            mode=mode,
-            save=True,
-            save_path=save_path,
-            show_image=True,
-            legend_info=legend_info,
-        )
-    # Optionally also display the two-panel version if requested
+    plot_kwargs = dict(invert=invert, input_array=input_array, sizes=fit['valid_sizes'], measures=fit['valid_counts'],
+                       d_value=fit['D'], fit=fit['fit'], r2=fit['R2'], mode=mode, save_path=save_path,
+                       legend_info=legend_info, legend_items=legend_items)
+    if save_output:  # scaling plot alone, and the image beside it
+        plot_scaling_results(f_name, save=True, show_image=False, **plot_kwargs)
+        plot_scaling_results(f_name, save=True, show_image=True, **plot_kwargs)
+        _save_analysis_files(save_path, f_name, fit, input_array, objects, min_size, max_size)
     elif show_image:
-        plot_scaling_results(
-            f_name,
-            invert=invert,
-            input_array=input_array,
-            sizes=fit_info_dict['valid_sizes'],
-            measures=fit_info_dict['valid_counts'],
-            d_value=fit_info_dict['D'],
-            fit=fit_info_dict['fit'],
-            r2=fit_info_dict['R2'],
-            mode=mode,
-            save=False,
-            save_path=save_path,
-            show_image=True,
-            legend_info=legend_info,
-        )
-    
-
-    if save_output:
-        txt_save_path = os.path.join(save_path, 'image_properties.txt') 
-        with open(txt_save_path, mode='w') as file:
-            file.write(f"D-value for {f_name}: {fit_info_dict['D']:.3f}\n")
-            file.write(f"R^2 value for fit {fit_info_dict['R2']}\n\n")
-            file.write(f"Total pattern width: {np.max(input_array.shape[1])}\n")
-            file.write(f"Total pattern height: {np.max(input_array.shape[0])}\n\n")
-            if plot_objects == True:
-                file.write(f"Smallest object diameter: {smallest_diameter:.1f}\n")
-                file.write(f"Largest object diameter: {largest_diameter:.1f}\n\n")
-            file.write(f"min box width: {min_size:.1f}\n")
-            file.write(f"max box width: {max_size:.1f}\n\n")
-
-        # Convert boolean array to int before normalization
-        input_array_int = input_array.astype(np.uint8)
-        norm_array = ((input_array_int - input_array_int.min()) / np.ptp(input_array_int) * 255).astype(np.uint8)
-        if norm_array.ndim == 3 and norm_array.shape[2] == 1:
-            norm_array = np.squeeze(norm_array, axis=2)
-        img = Image.fromarray(norm_array, mode='L')
-        tiff_file = os.path.join(save_path, f"{os.path.splitext(f_name)[0]}_thresholded.tif")
-        img.save(tiff_file, format='TIFF')
+        plot_scaling_results(f_name, save=False, show_image=True, **plot_kwargs)
 
     if image_info:
-        show_image_info(fname=f_name, 
-                        invert=invert, 
-                        d_value=fit_info_dict['D'], 
-                        input_array=input_array, 
-                        sizes=fit_info_dict['valid_sizes'], 
-                        save=save_output, 
-                        save_path=save_path,
-                        largest_diameter=largest_diameter,
-                        min_feature_width=min_feature_width,
-                        r2=fit_info_dict['R2'])
-    
+        show_image_info(fname=f_name, invert=invert, d_value=fit['D'], input_array=input_array,
+                        sizes=fit['valid_sizes'], save=save_output, save_path=save_path,
+                        largest_diameter=legend_info['largest_diameter'],
+                        min_feature_width=legend_info['smallest_feature_width'], r2=fit['R2'])
     if verbose:
         print('')
-        print(f"D-value for {f_name}: {fit_info_dict['D']:.3f}")
-        print(f"R^2 value for fit: {fit_info_dict['R2']:.6f}\n")
+        print(f"D-value for {f_name}: {fit['D']:.3f}")
+        print(f"R^2 value for fit: {fit['R2']:.6f}\n")
         print(f"Total pattern width: {input_array.shape[1]}")
         print(f"Total pattern height: {input_array.shape[0]}\n")
-    if plot_objects == True:
-        if verbose:
-            print(f"Smallest object diameter: {smallest_diameter:.1f}")
-            print(f"Largest object diameter: {largest_diameter:.1f}\n")
-    if verbose:
+        if objects is not None:
+            print(f"Smallest object diameter: {objects['smallest_diameter']:.1f}")
+            print(f"Largest object diameter: {objects['largest_diameter']:.1f}\n")
         print(f"min box width: {min_size:.1f}")
         print(f"max box width: {max_size:.1f}")
-    
-    # Create results DataFrame
-    results_dict = {
+
+    return pd.DataFrame([{
         'filename': f_name,
-        'd_value': fit_info_dict['D'],
-        'r2': fit_info_dict['R2'],
+        'd_value': fit['D'],
+        'r2': fit['R2'],
         'pattern_width': input_array.shape[1],
         'pattern_height': input_array.shape[0],
-        'smallest_diameter': smallest_diameter if plot_objects == True else np.nan,
-        'largest_diameter': largest_diameter if plot_objects == True else np.nan,
+        'smallest_diameter': np.nan if objects is None else objects['smallest_diameter'],
+        'largest_diameter': np.nan if objects is None else objects['largest_diameter'],
         'min_box_size': min_size,
         'max_box_size': max_size,
         'threshold': threshold,
         'num_sizes': num_sizes,
-        'num_offsets': num_offsets
-    }
-
-    results_df = pd.DataFrame([results_dict])
-
-    return results_df
+        'num_offsets': num_offsets,
+    }])
 
 
 def analyze_images(base_path, save=False, invert=False, threshold=150, min_size=16, max_size=None, num_sizes=100, num_offsets=10, criteria = None, use_min_count=True, seed=None, offset_sampling='random', use_weighted_fit=False, mass='binary', verbose=False):

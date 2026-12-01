@@ -447,6 +447,182 @@ def filter_by_occupancy(array, sizes, counts,
     return sizes[mask], counts[mask]
 
 
+def _occupancy_filter(array, sizes, measures, box_counts, mode, occ_low, occ_high, min_points, verbose):
+    """Drop scales whose box occupancy is outside (occ_low, occ_high); keep everything if too few remain."""
+    if verbose:
+        print(f"Applying occupancy filter (occ_low={occ_low}, occ_high={occ_high})...")
+        H, W = array.shape
+        occupancy = box_counts / (np.floor_divide(H, sizes) * np.floor_divide(W, sizes))
+        source = "Using box counts directly for occupancy" if mode == 'D0' else "Using box counts for occupancy calculation"
+        print(f"  {mode} Mode: {source}")
+        print(f"  Original scales: {len(sizes)} sizes from {sizes[0]:.1f} to {sizes[-1]:.1f}")
+        print(f"  Occupancy range: {occupancy.min():.4f} to {occupancy.max():.4f}")
+        excluded = (occupancy <= occ_low) | (occupancy >= occ_high)
+        if np.any(excluded):
+            print(f"  Excluding {np.sum(excluded)} scales:")
+            for sz, occ in zip(sizes[excluded], occupancy[excluded]):
+                print(f"    Size {sz:6.1f}: occupancy {occ:.4f} ({'low' if occ <= occ_low else 'high'})")
+        else:
+            print("  No scales excluded by occupancy filter")
+
+    kept_sizes, _ = filter_by_occupancy(array, sizes, box_counts, occ_low, occ_high)
+    keep = np.isin(sizes, kept_sizes)
+    if verbose:
+        print(f"Occupancy filter: {len(sizes)} → {keep.sum()} scales retained")
+        if keep.any():
+            print(f"  Retained scale range: {sizes[keep][0]:.1f} to {sizes[keep][-1]:.1f}")
+    if keep.sum() < min_points:
+        if verbose:
+            print(f"Warning: Occupancy filter removed too many scales ({keep.sum()} < {min_points})")
+            print("Continuing with original data...")
+        return sizes, measures
+    return sizes[keep], measures[keep]
+
+
+def _report_plateau_inputs(sizes, measures, plateau_method, plateau_window, plateau_tol, pairwise_tol):
+    print(f"Attempting automatic plateau detection (method={plateau_method}, window={plateau_window}, tol={plateau_tol})...")
+    print(f"  Input data for plateau detection: {len(sizes)} scales")
+    print(f"  Scale range: {sizes[0]:.1f} to {sizes[-1]:.1f}")
+    print(f"  Plateau method: {plateau_method}")
+    slopes = np.diff(np.log(measures)) / np.diff(np.log(sizes))
+    median_slope = np.median(slopes)
+    scale = np.abs(median_slope) if np.abs(median_slope) > 1e-10 else 1.0
+    print(f"  Two-point slopes range: {slopes.min():.4f} to {slopes.max():.4f}")
+    print(f"  Median slope: {median_slope:.4f}")
+    print(f"  Median tolerance threshold: ±{plateau_tol*100:.1f}% of |median_slope| = ±{plateau_tol * np.abs(median_slope):.4f}")
+    if 'pairwise' in plateau_method and len(slopes) > 1:
+        slope_diffs = np.abs(np.diff(slopes))
+        stable_pairwise = slope_diffs < pairwise_tol * scale
+        print(f"  Pairwise slope differences range: {slope_diffs.min():.4f} to {slope_diffs.max():.4f}")
+        print(f"  Pairwise tolerance threshold: {pairwise_tol*100:.1f}% of |median_slope| = {pairwise_tol * np.abs(median_slope):.4f}")
+        print(f"  Stable pairwise slopes: {np.sum(stable_pairwise)}/{len(stable_pairwise)} ({np.sum(stable_pairwise)/len(stable_pairwise)*100:.1f}%)")
+    stable = np.abs(slopes - median_slope) < plateau_tol * scale
+    print(f"  Stable slopes (median): {np.sum(stable)}/{len(stable)} ({np.sum(stable)/len(stable)*100:.1f}%)")
+    if np.any(stable):
+        print(f"  Stable regions at indices: {np.where(stable)[0]}")
+
+
+def _plateau_range(sizes, measures, mode, plateau_method, plateau_window, plateau_tol, pairwise_tol, min_points,
+                   fit_kwargs, verbose):
+    """The scaling range found by plateau detection, or None (with the method used)."""
+    if verbose:
+        _report_plateau_inputs(sizes, measures, plateau_method, plateau_window, plateau_tol, pairwise_tol)
+    if plateau_method == 'median':
+        pl_start, pl_stop = detect_scaling_plateau(sizes, measures, window=plateau_window, tol=plateau_tol,
+                                                   min_pts=min_points)
+        method_used = 'median'
+    elif plateau_method == 'pairwise':
+        pl_start, pl_stop = detect_plateau_pairwise(sizes, measures, window=plateau_window, d_tol=pairwise_tol,
+                                                    min_pts=min_points)
+        method_used = 'pairwise'
+    else:
+        pl_start, pl_stop, method_used = detect_plateau_hybrid(sizes, measures, window=plateau_window,
+                                                               median_tol=plateau_tol, pairwise_tol=pairwise_tol,
+                                                               min_pts=min_points, method=plateau_method)
+    if pl_start is None:
+        if verbose:
+            print("No stable plateau found, falling back to sliding window search...")
+            print("  FAILED: No stable plateau found with current parameters")
+            print(f"  Try adjusting plateau_window (currently {plateau_window}) or plateau_tol (currently {plateau_tol})")
+        return None, method_used
+
+    subset_sizes, subset_measures = sizes[pl_start:pl_stop], measures[pl_start:pl_stop]
+    decade_span = np.log10(subset_sizes[-1] / subset_sizes[0])
+    if verbose:
+        print(f"  Plateau detected at indices {pl_start}:{pl_stop} using {method_used} method")
+        print(f"  Plateau size range: {subset_sizes[0]:.1f} to {subset_sizes[-1]:.1f}")
+        print(f"  Plateau contains {len(subset_sizes)} points")
+        print(f"  Decade span: {decade_span:.2f}")
+    valid_sizes, valid_measures, d_value, fit, r2, ci_low, ci_high = compute_dimension(
+        subset_sizes, subset_measures, mode=mode, **fit_kwargs)
+    if verbose:
+        print("  Dimension computation results:")
+        print(f"    D_{mode[1:]}: {d_value:.4f}")
+        print(f"    R²: {r2:.6f}")
+        print(f"    Confidence interval: [{ci_low:.4f}, {ci_high:.4f}]")
+        print(f"    Valid points after filtering: {len(valid_sizes)}")
+    if np.isnan(r2) or len(valid_sizes) < min_points:
+        if verbose:
+            if np.isnan(r2):
+                print("  FAILED: Dimension computation produced NaN R²")
+            if len(valid_sizes) < min_points:
+                print(f"  FAILED: Too few valid points ({len(valid_sizes)} < {min_points})")
+        return None, method_used
+    if verbose:
+        print(f"Plateau detection successful ({method_used}): range {(subset_sizes[0], subset_sizes[-1])} with R² = {r2:.6f}")
+        print(f"  SUCCESS: Plateau detection found optimal range using {method_used} method!")
+        print("  Bypassing sliding window search (saved significant computation)")
+    return {'size_range': (subset_sizes[0], subset_sizes[-1]), 'D_value': d_value, 'R2': r2,
+            'num_points': len(subset_sizes), 'decade_span': decade_span, 'valid_sizes': valid_sizes,
+            'valid_measures': valid_measures, 'fit_params': fit, 'ci_low': ci_low, 'ci_high': ci_high}, method_used
+
+
+def _search_ranges(sizes, measures, mode, min_points, min_decade_span, use_weighted_fit, show_progress):
+    """Fit every contiguous range of at least min_points sizes spanning min_decade_span decades."""
+    results = []
+    total = sum(max(0, len(sizes) - i - min_points + 1) for i in range(len(sizes)))
+    pbar = tqdm(total=total, desc='Testing size ranges') if show_progress else None
+    for i in range(len(sizes)):
+        for j in range(i + min_points - 1, len(sizes)):
+            if pbar is not None:
+                pbar.update(1)
+            size_ratio = sizes[j] / sizes[i]
+            if size_ratio < 10**min_decade_span:
+                continue
+            valid_sizes, valid_measures, d_value, fit, r2, ci_low, ci_high = compute_dimension(
+                sizes[i:j+1], measures[i:j+1], mode=mode, use_weighted_fit=use_weighted_fit, use_bootstrap_ci=False)
+            if np.isnan(r2) or len(valid_sizes) < min_points:
+                continue
+            results.append({'size_range': (sizes[i], sizes[j]), 'D_value': d_value, 'R2': r2,
+                            'num_points': len(valid_sizes), 'decade_span': np.log10(size_ratio),
+                            'valid_sizes': valid_sizes, 'valid_measures': valid_measures, 'fit_params': fit,
+                            'ci_low': ci_low, 'ci_high': ci_high, 'ci_type': 't'})
+    if pbar is not None:
+        pbar.close()
+    return results
+
+
+def _select_range(results, stretch, min_R2, verbose):
+    """Highest R², or with stretch the widest range with R² >= min_R2 (else highest R²). Returns (best, threshold_met)."""
+    if not results:
+        raise ValueError("No valid scaling ranges found meeting basic criteria" if stretch
+                         else "No valid scaling ranges found meeting criteria")
+    if stretch:
+        qualified = [r for r in results if r['R2'] >= min_R2]
+        if qualified:
+            best = max(qualified, key=lambda r: r['decade_span'])
+            if verbose:
+                print(f"Largest range found: {best['size_range']} with R² = {best['R2']:.6f}, span = {best['decade_span']:.2f} decades")
+            return best, True
+        best = max(results, key=lambda r: r['R2'])
+        if verbose:
+            print(f"Warning: No ranges found meeting R² ≥ {min_R2:.4f} threshold.")
+            print(f"Falling back to highest R² range: {best['size_range']} with R² = {best['R2']:.6f}")
+        return best, False
+    best = max(results, key=lambda r: r['R2'])
+    if verbose:
+        print(f"Optimal range found: {best['size_range']} with R² = {best['R2']:.6f}")
+    return best, True
+
+
+def _range_result(best, sizes, measures, ci_type, **extra):
+    return {
+        'optimal_range': best['size_range'],
+        'D_value': best['D_value'],
+        'R2': best['R2'],
+        'optimal_sizes': best['valid_sizes'],
+        'optimal_measures': best['valid_measures'],
+        'decade_span': best['decade_span'],
+        'confidence_interval': (best['ci_low'], best['ci_high']),
+        'ci_type': ci_type,
+        'ci_low': best['ci_low'],
+        'ci_high': best['ci_high'],
+        'global_sizes': sizes,
+        'global_measures': measures,
+        **extra,
+    }
+
+
 def dynamic_boxcount(array,
                      mode='D0',
                      global_min_size=2,
@@ -666,414 +842,67 @@ def dynamic_boxcount(array,
     filter_by_occupancy : Occupancy-based scale filtering
     """
 
+    if mode not in ('D0', 'D1', 'D2'):
+        raise ValueError("Invalid mode, use 'D0', 'D1' or 'D2'")
     if global_max_size is None:
         global_max_size = default_max_size(np.shape(array))
     if pad_factor is not None and pad_factor > 1.0:
         array = pad_image_for_boxcounting(array, global_max_size, pad_factor=pad_factor)
     array = np.ascontiguousarray(array.astype(np.float32))
     ci_type = bootstrap_method if use_bootstrap_ci else 't'
+    fit_kwargs = dict(use_weighted_fit=use_weighted_fit, use_bootstrap_ci=use_bootstrap_ci,
+                      bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, random_seed=bootstrap_seed,
+                      alpha=alpha)
 
-    # Step 1: Global box counting with dense sampling using existing numba functions
+    # 1. Measures over the whole size range
     if verbose:
         print(f"Performing global box counting from {global_min_size} to {global_max_size}...")
-
-    if mode not in ('D0', 'D1', 'D2'):
-        raise ValueError("Invalid mode, use 'D0', 'D1' or 'D2'")
     if offset_sampling == 'random' and seed is None:
         seed = int(np.random.default_rng().integers(2**31))  # one draw, so occupancy counts below use the same grids
     count_kwargs = dict(num_offsets=num_offsets, use_min_count=use_min_count, seed=seed, offset_sampling=offset_sampling,
                         mass=mass)
-    sizes = get_sizes(num_sizes, global_min_size, global_max_size)
-    sizes_arr = np.array(sizes)
-    counts = boxcount(array, mode=mode, sizes=sizes_arr, **count_kwargs)[1]
-
-    # Convert to numpy arrays and filter positive values
-    sizes = np.array(sizes)
-    measures = np.array(counts)
-    valid_mask = (sizes > 0) & (measures > 0)
-    sizes = sizes[valid_mask]
-    measures = measures[valid_mask]
-
+    all_sizes = np.array(get_sizes(num_sizes, global_min_size, global_max_size))
+    measures = np.array(boxcount(array, mode=mode, sizes=all_sizes, **count_kwargs)[1])
+    valid = (all_sizes > 0) & (measures > 0)
+    sizes, measures = all_sizes[valid], measures[valid]
     if len(sizes) < min_points:
         raise ValueError(f"Insufficient valid data points: {len(sizes)} < {min_points}")
 
-    # Step 2: Occupancy filtering (if enabled)
+    # 2. Optional occupancy filter (occupancy comes from D0 box counts)
     if use_occupancy_filter:
-        if verbose:
-            print(f"Applying occupancy filter (occ_low={occ_low}, occ_high={occ_high})...")
+        box_counts = measures if mode == 'D0' else np.array(
+            boxcount(array, mode='D0', sizes=all_sizes, **count_kwargs)[1])[valid]
+        sizes, measures = _occupancy_filter(array, sizes, measures, box_counts, mode, occ_low, occ_high, min_points,
+                                            verbose)
 
-        # Save original data for fallback
-        sizes_original = sizes.copy()
-        measures_original = measures.copy()
-        original_count = len(sizes)
-
-        # Occupancy is based on box counts; for D1/D2 the measures are entropies/correlation sums
-        if mode != 'D0':
-            box_counts = np.array(boxcount(array, mode='D0', sizes=sizes_arr, **count_kwargs)[1])[valid_mask]
-
-            if verbose:
-                H, W = array.shape
-                grid_boxes = (np.floor_divide(H, sizes) * np.floor_divide(W, sizes))
-                occupancy = box_counts / grid_boxes
-
-                print(f"  {mode} Mode: Using box counts for occupancy calculation")
-                print(f"  Original scales: {len(sizes)} sizes from {sizes[0]:.1f} to {sizes[-1]:.1f}")
-                print(f"  Occupancy range: {occupancy.min():.4f} to {occupancy.max():.4f}")
-
-                # Show which scales are being filtered
-                low_occ_mask = occupancy <= occ_low
-                high_occ_mask = occupancy >= occ_high
-                excluded_mask = low_occ_mask | high_occ_mask
-
-                if np.any(excluded_mask):
-                    excluded_sizes = sizes[excluded_mask]
-                    excluded_occ = occupancy[excluded_mask]
-                    print(f"  Excluding {np.sum(excluded_mask)} scales:")
-                    for sz, occ, reason in zip(excluded_sizes, excluded_occ,
-                                               ['low' if o <= occ_low else 'high' for o in excluded_occ]):
-                        print(f"    Size {sz:6.1f}: occupancy {occ:.4f} ({reason})")
-                else:
-                    print(f"No scales excluded by occupancy filter")
-
-            # Filter based on box counts, but apply mask to both sizes and entropy measures
-            filtered_sizes, _ = filter_by_occupancy(array, sizes, box_counts, occ_low, occ_high)
-            # Create mask to apply to entropy measures
-            size_mask = np.isin(sizes, filtered_sizes)
-            sizes = sizes[size_mask]
-            measures = measures[size_mask]
-        else:
-            # For D0, measures are already box counts
-            if verbose:
-                # Show detailed occupancy calculations for D0 mode
-                H, W = array.shape
-                grid_boxes = (np.floor_divide(H, sizes) * np.floor_divide(W, sizes))
-                occupancy = measures / grid_boxes
-
-                print(f"  D0 Mode: Using box counts directly for occupancy")
-                print(f"  Original scales: {len(sizes)} sizes from {sizes[0]:.1f} to {sizes[-1]:.1f}")
-                print(f"  Occupancy range: {occupancy.min():.4f} to {occupancy.max():.4f}")
-
-                # Show which scales are being filtered
-                low_occ_mask = occupancy <= occ_low
-                high_occ_mask = occupancy >= occ_high
-                excluded_mask = low_occ_mask | high_occ_mask
-
-                if np.any(excluded_mask):
-                    excluded_sizes = sizes[excluded_mask]
-                    excluded_occ = occupancy[excluded_mask]
-                    print(f"  Excluding {np.sum(excluded_mask)} scales:")
-                    for sz, occ, reason in zip(excluded_sizes, excluded_occ,
-                                               ['low' if o <= occ_low else 'high' for o in excluded_occ]):
-                        print(f"    Size {sz:6.1f}: occupancy {occ:.4f} ({reason})")
-                else:
-                    print(f"  No scales excluded by occupancy filter")
-
-            sizes, measures = filter_by_occupancy(array, sizes, measures, occ_low, occ_high)
-
-        if verbose:
-            print(f"Occupancy filter: {original_count} → {len(sizes)} scales retained")
-
-        if verbose and len(sizes) > 0:
-            if verbose:
-                print(f"  Retained scale range: {sizes[0]:.1f} to {sizes[-1]:.1f}")
-
-        if len(sizes) < min_points:
-            if verbose:
-                print(f"Warning: Occupancy filter removed too many scales ({len(sizes)} < {min_points})")
-                print("Continuing with original data...")
-            # Fall back to original data if too much was filtered
-            sizes = sizes_original
-            measures = measures_original
-
-    # Step 3: Automatic plateau detection (if enabled)
+    # 3. Optional plateau detection; when it succeeds the range search is skipped
     if use_plateau_detection:
-        if verbose:
-            print(f"Attempting automatic plateau detection (method={plateau_method}, window={plateau_window}, tol={plateau_tol})...")
+        best, method_used = _plateau_range(sizes, measures, mode, plateau_method, plateau_window, plateau_tol,
+                                           pairwise_tol, min_points, fit_kwargs, verbose)
+        if best is not None:
+            return _range_result(best, sizes, measures, ci_type, all_results=[], qualified_results=[],
+                                 num_candidates_tested=1, num_qualified=1, analysis_type='plateau_auto',
+                                 optimization_mode=f'auto_plateau_{method_used}', min_R2_threshold=min_R2,
+                                 threshold_met=True, fallback_mode=False)
 
-        if verbose:
-            print(f"  Input data for plateau detection: {len(sizes)} scales")
-            print(f"  Scale range: {sizes[0]:.1f} to {sizes[-1]:.1f}")
-            print(f"  Plateau method: {plateau_method}")
-
-            # Show slope analysis
-            log_eps = np.log(sizes)
-            log_N = np.log(measures)
-            slopes = np.diff(log_N) / np.diff(log_eps)
-            median_slope = np.median(slopes)
-            print(f"  Two-point slopes range: {slopes.min():.4f} to {slopes.max():.4f}")
-            print(f"  Median slope: {median_slope:.4f}")
-            print(f"  Median tolerance threshold: ±{plateau_tol*100:.1f}% of |median_slope| = ±{plateau_tol * np.abs(median_slope):.4f}")
-
-            # Show pairwise slope differences if using pairwise method
-            if 'pairwise' in plateau_method:
-                if len(slopes) > 1:
-                    slope_diffs = np.abs(np.diff(slopes))
-                    print(f"  Pairwise slope differences range: {slope_diffs.min():.4f} to {slope_diffs.max():.4f}")
-                    print(f"  Pairwise tolerance threshold: {pairwise_tol*100:.1f}% of |median_slope| = {pairwise_tol * np.abs(median_slope):.4f}")
-                    stable_pairwise = slope_diffs < pairwise_tol * np.abs(median_slope) if np.abs(median_slope) > 1e-10 else slope_diffs < pairwise_tol
-                    print(f"  Stable pairwise slopes: {np.sum(stable_pairwise)}/{len(stable_pairwise)} ({np.sum(stable_pairwise)/len(stable_pairwise)*100:.1f}%)")
-
-            # Show median stability analysis
-            stable = np.abs(slopes - median_slope) < plateau_tol * np.abs(median_slope) if np.abs(median_slope) > 1e-10 else np.abs(slopes - median_slope) < plateau_tol
-            print(f"  Stable slopes (median): {np.sum(stable)}/{len(stable)} ({np.sum(stable)/len(stable)*100:.1f}%)")
-            if np.any(stable):
-                stable_indices = np.where(stable)[0]
-                print(f"  Stable regions at indices: {stable_indices}")
-
-        # Use the appropriate plateau detection method
-        if plateau_method == 'median':
-            pl_start, pl_stop = detect_scaling_plateau(sizes, measures,
-                                                       window=plateau_window,
-                                                       tol=plateau_tol,
-                                                       min_pts=min_points)
-            method_used = 'median'
-        elif plateau_method == 'pairwise':
-            pl_start, pl_stop = detect_plateau_pairwise(sizes, measures,
-                                                        window=plateau_window,
-                                                        d_tol=pairwise_tol,
-                                                        min_pts=min_points)
-            method_used = 'pairwise'
-        else:
-            # Use hybrid method
-            pl_start, pl_stop, method_used = detect_plateau_hybrid(sizes, measures,
-                                                                   window=plateau_window,
-                                                                   median_tol=plateau_tol,
-                                                                   pairwise_tol=pairwise_tol,
-                                                                   min_pts=min_points,
-                                                                   method=plateau_method)
-
-        if pl_start is not None:
-            subset_sizes = sizes[pl_start:pl_stop]
-            subset_measures = measures[pl_start:pl_stop]
-
-            if verbose:
-                print(f"  Plateau detected at indices {pl_start}:{pl_stop} using {method_used} method")
-                print(f"  Plateau size range: {subset_sizes[0]:.1f} to {subset_sizes[-1]:.1f}")
-                print(f"  Plateau contains {len(subset_sizes)} points")
-                print(f"  Decade span: {np.log10(subset_sizes[-1]/subset_sizes[0]):.2f}")
-
-            valid_sizes, valid_measures, d_value, fit, r2, ci_low, ci_high = compute_dimension(
-                subset_sizes, subset_measures, mode=mode, use_weighted_fit=use_weighted_fit,
-                use_bootstrap_ci=use_bootstrap_ci,
-                bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap, random_seed=bootstrap_seed, alpha=alpha
-            )
-
-            if verbose:
-                print(f"  Dimension computation results:")
-                print(f"    D_{mode[1:]}: {d_value:.4f}")
-                print(f"    R²: {r2:.6f}")
-                print(f"    Confidence interval: [{ci_low:.4f}, {ci_high:.4f}]")
-                print(f"    Valid points after filtering: {len(valid_sizes)}")
-
-            if not np.isnan(r2) and len(valid_sizes) >= min_points:
-                # Package result identical to what the brute-force code builds
-                best_result = {
-                    'size_range': (subset_sizes[0], subset_sizes[-1]),
-                    'D_value': d_value,
-                    'R2': r2,
-                    'num_points': len(subset_sizes),
-                    'decade_span': np.log10(subset_sizes[-1]/subset_sizes[0]),
-                    'valid_sizes': valid_sizes,
-                    'valid_measures': valid_measures,
-                    'fit_params': fit,
-                    'ci_low': ci_low,
-                    'ci_high': ci_high
-                }
-
-                if verbose:
-                    print(f"Plateau detection successful ({method_used}): range {best_result['size_range']} with R² = {r2:.6f}")
-
-                if verbose:
-                    print(f"  SUCCESS: Plateau detection found optimal range using {method_used} method!")
-                    print(f"  Bypassing sliding window search (saved significant computation)")
-
-                # Return immediately with plateau detection result
-                return {
-                    'optimal_range': best_result['size_range'],
-                    'D_value': best_result['D_value'],
-                    'R2': best_result['R2'],
-                    'optimal_sizes': best_result['valid_sizes'],
-                    'optimal_measures': best_result['valid_measures'],
-                    'decade_span': best_result['decade_span'],
-                    'confidence_interval': (best_result['ci_low'], best_result['ci_high']),
-                    'ci_type': ci_type,
-                    'ci_low': best_result['ci_low'],
-                    'ci_high': best_result['ci_high'],
-                    'all_results': [],  # Not computed in fast path
-                    'qualified_results': [],  # Not computed in fast path
-                    'global_sizes': sizes,
-                    'global_measures': measures,
-                    'num_candidates_tested': 1,
-                    'num_qualified': 1,
-                    'analysis_type': 'plateau_auto',
-                    'optimization_mode': f'auto_plateau_{method_used}',
-                    'min_R2_threshold': min_R2,
-                    'threshold_met': True,
-                    'fallback_mode': False
-                }
-            else:
-                if verbose:
-                    if np.isnan(r2):
-                        print(f"  FAILED: Dimension computation produced NaN R²")
-                    if len(valid_sizes) < min_points:
-                        print(f"  FAILED: Too few valid points ({len(valid_sizes)} < {min_points})")
-
-        else:
-            if verbose:
-                print("No stable plateau found, falling back to sliding window search...")
-            if verbose:
-                print(f"  FAILED: No stable plateau found with current parameters")
-                print(f"  Try adjusting plateau_window (currently {plateau_window}) or plateau_tol (currently {plateau_tol})")
-
-    # Step 4: Sliding window optimization (fallback or primary method)
-    optimization_mode = "largest_stretch" if stretch else "highest_R2"
+    # 4. Search every candidate range and pick one
     if verbose:
-        if stretch:
-            print(f"Searching for largest scaling range with R² ≥ {min_R2:.4f}...")
-        else:
-            print("Searching for optimal scaling range...")
-
-    all_results = []
-    best_r2 = -np.inf
-    best_decade_span = -np.inf
-    best_result = None
-
-    # Progress bar for the sliding window search
-    total_combinations = sum(max(0, len(sizes) - i - min_points + 1)
-                           for i in range(len(sizes)))
-
-    if show_progress:
-        pbar = tqdm(total=total_combinations, desc='Testing size ranges')
-
-    # Try all possible starting points
-    for i in range(len(sizes)):
-        min_size_candidate = sizes[i]
-
-        # Find all valid ending points that satisfy decade span constraint
-        for j in range(i + min_points - 1, len(sizes)):
-            max_size_candidate = sizes[j]
-
-            if show_progress:
-                pbar.update(1)
-
-            # Check decade span constraint
-            size_ratio = max_size_candidate / min_size_candidate
-            if size_ratio < 10**min_decade_span:
-                continue
-
-            # Extract subset and compute dimension
-            subset_sizes = sizes[i:j+1]
-            subset_measures = measures[i:j+1]
-
-            valid_sizes, valid_measures, d_value, fit, r2, ci_low, ci_high = compute_dimension(
-                subset_sizes, subset_measures, mode=mode, use_weighted_fit=use_weighted_fit,
-                use_bootstrap_ci=False
-            )
-
-            if np.isnan(r2) or len(valid_sizes) < min_points:
-                continue
-
-            result = {
-                'size_range': (min_size_candidate, max_size_candidate),
-                'D_value': d_value,
-                'R2': r2,
-                'num_points': len(valid_sizes),
-                'decade_span': np.log10(size_ratio),
-                'valid_sizes': valid_sizes,
-                'valid_measures': valid_measures,
-                'fit_params': fit,
-                'ci_low': ci_low,
-                'ci_high': ci_high,
-                'ci_type': 't'
-            }
-
-            all_results.append(result)
-
-            # Track best result based on optimization mode
-            if stretch:
-                # Stretch mode: prioritize largest decade span among results meeting R² threshold
-                if r2 >= min_R2:
-                    decade_span = np.log10(size_ratio)
-                    if decade_span > best_decade_span:
-                        best_decade_span = decade_span
-                        best_r2 = r2
-                        best_result = result
-            else:
-                # Normal mode: prioritize highest R²
-                if r2 > best_r2:
-                    best_r2 = r2
-                    best_result = result
-
-    if show_progress:
-        pbar.close()
-
-    if best_result is None:
-        if stretch:
-            # In stretch mode, if no results meet threshold, fall back to highest R²
-            if all_results:
-                best_result = max(all_results, key=lambda x: x['R2'])
-                best_r2 = best_result['R2']
-                if verbose:
-                    print(f"Warning: No ranges found meeting R² ≥ {min_R2:.4f} threshold.")
-                    print(f"Falling back to highest R² range: {best_result['size_range']} with R² = {best_r2:.6f}")
-            else:
-                raise ValueError("No valid scaling ranges found meeting basic criteria")
-        else:
-            raise ValueError("No valid scaling ranges found meeting criteria")
-
+        print(f"Searching for largest scaling range with R² ≥ {min_R2:.4f}..." if stretch
+              else "Searching for optimal scaling range...")
+    results = _search_ranges(sizes, measures, mode, min_points, min_decade_span, use_weighted_fit, show_progress)
+    best, threshold_met = _select_range(results, stretch, min_R2, verbose)
     if use_bootstrap_ci:
-        *_, ci_low, ci_high = compute_dimension(
-            best_result['valid_sizes'], best_result['valid_measures'], mode=mode, use_weighted_fit=use_weighted_fit,
-            use_bootstrap_ci=True, bootstrap_method=bootstrap_method, n_bootstrap=n_bootstrap,
-            random_seed=bootstrap_seed, alpha=alpha)
-        best_result = {**best_result, 'ci_low': ci_low, 'ci_high': ci_high, 'ci_type': ci_type}
+        *_, ci_low, ci_high = compute_dimension(best['valid_sizes'], best['valid_measures'], mode=mode, **fit_kwargs)
+        best = {**best, 'ci_low': ci_low, 'ci_high': ci_high, 'ci_type': ci_type}
 
-    # Step 5: Compile results
-    if verbose:
-        if stretch:
-            if best_decade_span > -np.inf:  # Found qualifying result
-                print(f"Largest range found: {best_result['size_range']} with R² = {best_r2:.6f}, span = {best_decade_span:.2f} decades")
-            # If we fell back to highest R², the warning was already printed above
-        else:
-            print(f"Optimal range found: {best_result['size_range']} with R² = {best_r2:.6f}")
-
-    # Sort results differently based on mode
     if stretch:
-        # In stretch mode, sort by decade span (descending) among results meeting R² threshold
-        qualified_results = [r for r in all_results if r['R2'] >= min_R2]
-        sorted_results = sorted(qualified_results, key=lambda x: x['decade_span'], reverse=True)
-        # Include all results but mark which ones qualified
-        all_sorted = sorted(all_results, key=lambda x: x['decade_span'], reverse=True)
+        all_sorted = sorted(results, key=lambda r: r['decade_span'], reverse=True)
+        qualified = [r for r in all_sorted if r['R2'] >= min_R2]
     else:
-        # In normal mode, sort by R² (descending)
-        sorted_results = sorted(all_results, key=lambda x: x['R2'], reverse=True)
-        all_sorted = sorted_results
-
-    # Check if we're in fallback mode (stretch mode but no results met threshold)
-    threshold_met = True
-    if stretch and best_decade_span == -np.inf:
-        threshold_met = False
-
-    return {
-        'optimal_range': best_result['size_range'],
-        'D_value': best_result['D_value'],
-        'R2': best_result['R2'],
-        'optimal_sizes': best_result['valid_sizes'],
-        'optimal_measures': best_result['valid_measures'],
-        'decade_span': best_result['decade_span'],
-        'confidence_interval': (best_result['ci_low'], best_result['ci_high']),
-        'ci_type': ci_type,
-        'ci_low': best_result['ci_low'],
-        'ci_high': best_result['ci_high'],
-        'all_results': all_sorted,
-        'qualified_results': sorted_results if stretch else all_sorted,
-        'global_sizes': sizes,
-        'global_measures': measures,
-        'num_candidates_tested': len(all_results),
-        'num_qualified': len([r for r in all_results if r['R2'] >= min_R2]) if stretch else len(all_results),
-        'analysis_type': 'dynamic_boxcount_stretch' if stretch else 'dynamic_boxcount',
-        'optimization_mode': optimization_mode,
-        'min_R2_threshold': min_R2 if stretch else None,
-        'threshold_met': threshold_met,
-        'fallback_mode': not threshold_met if stretch else False
-    }
+        all_sorted = qualified = sorted(results, key=lambda r: r['R2'], reverse=True)
+    return _range_result(best, sizes, measures, ci_type, all_results=all_sorted, qualified_results=qualified,
+                         num_candidates_tested=len(results), num_qualified=len(qualified),
+                         analysis_type='dynamic_boxcount_stretch' if stretch else 'dynamic_boxcount',
+                         optimization_mode='largest_stretch' if stretch else 'highest_R2',
+                         min_R2_threshold=min_R2 if stretch else None, threshold_met=threshold_met,
+                         fallback_mode=not threshold_met)
