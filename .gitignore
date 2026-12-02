@@ -9,9 +9,6 @@ examples/testing.ipynb
 fracstack/Dstack.py
 # Desktop app: kept local, never committed (the fracstack analysis package is the open-source part)
 /app/
-/.github/workflows/build-macos.yml
-/requirements-pyqt.txt
-/requirements-pyqt-macos.txt
 /MacDist/
 /dist/
 /build/
