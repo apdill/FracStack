@@ -48,6 +48,15 @@ from .boxcount_3d import (
     generate_random_offsets_3d
 )
 
+from .pointcloud import (
+    boxcount_points,
+    measure_dimension_points,
+    normalize_points,
+    point_grid_offsets,
+    points_to_grid,
+    r2floor_magspan_range,
+)
+
 from .core import (
     measure_dimension,
     measure_lacunarity,
@@ -87,6 +96,14 @@ __all__ = [
     'numba_d0_3d',
     'numba_d1_3d',
     'generate_random_offsets_3d',
+
+    # Point clouds
+    'boxcount_points',
+    'measure_dimension_points',
+    'normalize_points',
+    'point_grid_offsets',
+    'points_to_grid',
+    'r2floor_magspan_range',
 
     # Image processing
     'process_image_to_array',

@@ -72,6 +72,28 @@ result = fracstack.measure_dimension(grayscale, mode='D2', mass='intensity')
 
 Functions are silent by default; pass `verbose=True` for progress and summary messages.
 
+### Point clouds
+
+The functions above count boxes on a pixel or voxel array. When the data are
+point coordinates (a sampled trajectory, a scan, a scatter), count on the
+points directly, in any number of dimensions:
+
+```python
+points = np.random.default_rng(0).random((200_000, 3))        # (N, D) coordinates
+
+result = fracstack.measure_dimension_points(points, max_divisions=300)
+print(f"D0 = {result['D']:.3f} over divisions "
+      f"{result['range']['min_division']}-{result['range']['max_division']}")
+```
+
+Boxes subdivide the cloud's bounding cube; the scale is the number of
+`divisions` of that cube per axis. A point cloud has no pixel to set the finest
+scale, so the fitted range is chosen by a rule (`scaling_range='r2floor_magspan'`,
+the default) and reported with the result. `num_offsets` counts over shifted
+grids, and `points_to_grid()` turns a cloud into a pixel or voxel array for the
+image-based functions. Method, options and accuracy on sets of known dimension:
+[docs/point_cloud_box_counting.md](docs/point_cloud_box_counting.md).
+
 ## Main Functions
 
 ### Core Analysis
@@ -81,6 +103,13 @@ Functions are silent by default; pass `verbose=True` for progress and summary me
 - `boxcount()`: Low-level box counting interface
 - `correlation_sums()`: Correlation sums for D2 (gliding or fixed-grid boxes)
 - `measure_lacunarity()`: Lacunarity across box sizes
+
+### Point Clouds
+- `measure_dimension_points()`: D0 of an (N, D) point cloud, with the fitted range
+- `boxcount_points()`: Occupied-box counts on one grid or over shifted grids
+- `r2floor_magspan_range()`: Scaling-range rule for a count curve
+- `points_to_grid()`: Rasterize a cloud into a pixel or voxel array
+- `normalize_points()`, `point_grid_offsets()`: The container and the grid placements
 
 ### Image Processing
 - `process_image_to_array()`: Load and binarize images
